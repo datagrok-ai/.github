@@ -88,3 +88,18 @@ test('a symlink under a tier-0 path is tier 3', () => {
   assert.deepStrictEqual([link.tier, link.agent_merge_allowed, link.reasons], [3, false, ['link-changed']]);
   assert.strictEqual(riskOf(yaml, files, null, new Map(), 1).tier, 3);
 });
+
+test('a failed first read still posts failure on the event head', async (t) => {
+  const posted = [];
+  t.mock.method(globalThis, 'fetch', async (url, o) => {
+    if (o.method === 'POST')
+      posted.push([url, JSON.parse(o.body).state]);
+    return new Response(/statuses\?/.test(url) ? '[]' : '{}', {status: /pulls\/7$/.test(url) ? 502 : 200});
+  });
+  const event = require('path').join(require('os').tmpdir(), `gate-event-${process.pid}.json`);
+  require('fs').writeFileSync(event, JSON.stringify({pull_request: {number: 7, head: {sha: HEAD}}}));
+  t.mock.method(console, 'log', () => {});
+  await assert.rejects(require('./gate.js').main({MERGE_POLICY_MODE: 'enforce', MERGE_POLICY_STAND_IN: 'true',
+    GITHUB_REPOSITORY: 'o/r', GH_TOKEN: 't', GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event}));
+  assert.deepStrictEqual(posted, [[`https://api.github.com/repos/o/r/statuses/${HEAD}`, 'failure']]);
+});

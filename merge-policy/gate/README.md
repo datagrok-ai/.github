@@ -19,30 +19,35 @@ requires that status from the policy App. Nothing is active until a repository a
 - Base must be the default branch; drafts, failed API reads, incomplete lists and unnamed commit authors block.
 - `merge-policy/agent-merge` passes when the pull request is mergeable, its tier allows agent merge (tier 0),
   the author is in `agent_authors`, it is not a fork, and the kill switch is on. Agents run
-  [eligible.js](eligible.js), then `gh pr merge --auto --match-head-commit <sha>`.
+  [eligible.js](eligible.js) with `MERGE_POLICY_AGENT_MERGE: ${{ vars.MERGE_POLICY_AGENT_MERGE }}`, then
+  `gh pr merge --auto --match-head-commit <sha>`.
 - [verdict.js](verdict.js) turns the review run's verdict into the reviewer App's review, tier 0-1 only.
 - [audit.js](audit.js) comments on every merged bot pull request and every merge without the App's pass.
 
 A stalled status (a check finished without starting a run, an API error): re-run the gate from the Actions
-tab or push to re-evaluate. A change of `RISK.yaml` or the policy file does not re-evaluate open pull requests.
+tab or push to re-evaluate. A push of `RISK.yaml` or the policy file to the default branch re-decides every open
+pull request.
 
 ## Activation
 
-1. **Admin**: App `datagrok-merge-policy` (statuses write, pull requests read, contents read, checks read,
-   issues write); no ruleset bypass.
-2. **Admin**: App `datagrok-reviewer` (pull requests write, contents read), used by nothing else.
-3. **Admin**, per repository: environment `merge-policy` limited to the default branch with
+1. **Admin**: App `datagrok-merge-policy`: contents read (RISK.yaml, the policy, trees), pull requests read,
+   checks read, commit statuses write; issues write for the audit. No ruleset bypass. The only list of its
+   permissions.
+2. **Admin**: App `datagrok-reviewer` (pull requests write, contents read, checks read, commit statuses read),
+   used by nothing else.
+3. **Admin**: give `datagrokci` commit statuses read (for `eligible.js`).
+4. **Admin**, per repository: environment `merge-policy` limited to the default branch with
    `MERGE_POLICY_APP_KEY`, `AGENT_REVIEW_APP_KEY`; variables `MERGE_POLICY_APP_ID`, `AGENT_REVIEW_APP_ID`.
-4. **Admin**: move `DATAGROKCI_APP_KEY` into such an environment; turn off "Allow GitHub Actions to create and
+5. **Admin**: move `DATAGROKCI_APP_KEY` into such an environment; turn off "Allow GitHub Actions to create and
    approve pull requests".
-5. Commit `.github/merge-policy.json` ([example](examples/merge-policy.json), ids from
+6. Commit `.github/merge-policy.json` ([example](examples/merge-policy.json), ids from
    `gh api users/<slug>[bot] --jq .id`) and the callers in `report` mode. `public` has no
    `pull_request_target`: use `workflow_run` of the ping only. Claude workflow change:
    [examples/claude-verdict.md](examples/claude-verdict.md). Read the reports for a few weeks.
-6. Switch the caller to `enforce`; re-run it for each open pull request (`gh workflow run merge-policy.yaml -f pr=<n>`).
-7. **Admin**: ruleset requires `merge-policy` with `integration_id` = the policy App.
-8. Kill switch: variable `MERGE_POLICY_AGENT_MERGE=on` lets agents merge; unset or anything else stops them.
-   Only after step 4 and 7.
+7. Switch the caller to `enforce`; re-run it for each open pull request (`gh workflow run merge-policy.yaml -f pr=<n>`).
+8. **Admin**: ruleset requires `merge-policy` with `integration_id` = the policy App.
+9. Kill switch: variable `MERGE_POLICY_AGENT_MERGE=on` lets agents merge. Unset, `eligible.js` refuses at once;
+   re-run the gate for open bot pull requests to revoke their passes. Only after step 5 and 8.
 
 Not exercised until the Apps exist: separate status, reviewer and agent Apps (the sandbox uses the workflow
 token for all three), the ruleset pinned to the App, audit with App tokens.

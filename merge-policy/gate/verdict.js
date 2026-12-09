@@ -4,10 +4,8 @@
 
 const fs = require('fs');
 const {decide, parsePolicy, isApp} = require('./decide.js');
-const {client, collect} = require('./github.js');
+const {client, collect, WORKFLOW_TOKEN} = require('./github.js');
 const {targets} = require('./gate.js');
-
-const WORKFLOW_TOKEN = {login: 'github-actions[bot]', id: 41898282};
 const MAX_BYTES = 64 * 1024;
 const EXPECTED = ['approval-missing', 'check-pending', 'check-not-successful', 'changes-requested'];
 

@@ -65,8 +65,8 @@ secret or a repository secret, or cannot be checked.
 2. **`DATAGROKCI_APP_KEY` leaves the org secrets**: into an environment `publish` of `public` (master only), or
    the publish jobs open a pull request and `datagrokci` leaves `public/stage*.json`.
 3. **Team `merge-override`**, two or three people: `BYPASS_TEAM_ID`.
-4. **The `merge-policy` App** (J): Commit statuses: write, Pull requests: read; key in a master-only
-   environment. `MERGE_POLICY_APP_ID`.
+4. **The `merge-policy` App** (J): permissions in [gate/README.md](gate/README.md#activation); key in a
+   master-only environment. `MERGE_POLICY_APP_ID`.
 5. Turn off "Allow GitHub Actions to create and approve pull requests" on `core` and `private`.
 6. The gate reports on every pull request from master's code; on `public`, `pull_request_target` needs an
    Actions policy first (none today).
@@ -90,9 +90,7 @@ blocks them forever (S); a job skipped by `if` counts as passed (S).
 - Posts the status `merge-policy` with its own App (the ruleset pins `integration_id`) on every pull request.
 - Decides who may approve.
 - On `public` stage 3, also reports on the `merge_group` commit, or the queue ejects every group.
-- Audit, daily: bypasses (`rulesets.sh bypasses`) and ruleset history (`rulesets.sh history`) into one issue;
-  flags a bypass without an `override:` comment. Rule insights keep a bypass one month, and disabling a
-  ruleset leaves no trace there.
+- Bypasses and ruleset changes are checked by hand: `rulesets.sh bypasses` and `rulesets.sh history`.
 
 ## Commands
 

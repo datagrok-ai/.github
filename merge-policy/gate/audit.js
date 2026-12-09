@@ -4,10 +4,9 @@
 
 const fs = require('fs');
 const {decide, parsePolicy, sameAccount} = require('./decide.js');
-const {client, collect, lastStatus} = require('./github.js');
+const {client, collect, lastStatus, POLICY_FILE, WORKFLOW_TOKEN} = require('./github.js');
 
 const MARKER = '<!-- merge-audit -->';
-const WORKFLOW_TOKEN = {login: 'github-actions[bot]', id: 41898282};
 const DAYS = 3;
 
 const brief = (s) => s ? {state: s.state, description: s.description, creator: s.creator && {login: s.creator.login, id: s.creator.id},
@@ -81,7 +80,7 @@ async function main() {
   const mode = env.MERGE_POLICY_MODE === 'enforce' ? 'enforce' : 'report';
   const c = client(env.GITHUB_REPOSITORY, env.GH_TOKEN);
   const repository = await c.gh('');
-  const policy = parsePolicy(await c.gh(`contents/.github/merge-policy.json?ref=${encodeURIComponent(repository.default_branch)}`,
+  const policy = parsePolicy(await c.gh(`contents/${POLICY_FILE}?ref=${encodeURIComponent(repository.default_branch)}`,
     {raw: true, optional: true}));
   const poster = (env.MERGE_POLICY_APP_TOKEN === 'true' && policy.status_app) || WORKFLOW_TOKEN;
   let numbers;

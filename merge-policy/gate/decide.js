@@ -11,6 +11,7 @@ const CHECK_FAILED = ['failure', 'cancelled', 'timed_out', 'action_required', 's
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const fail = (message) => { throw new Error(message); };
+const list = (v, key) => v === undefined ? [] : Array.isArray(v) ? v : fail(`${key} must be a list`);
 
 function identity(v, at) {
   if (!isObject(v) || typeof v.login !== 'string' || !v.login || !Number.isInteger(v.id) || v.id <= 0 ||
@@ -32,7 +33,7 @@ function parsePolicy(text) {
   const p = {...DEFAULT_POLICY};
   for (const key of ['status_app', 'reviewer_app'])
     p[key] = doc[key] ? identity(doc[key], key) : null;
-  p.agent_authors = (doc.agent_authors || []).map((a, i) => {
+  p.agent_authors = list(doc.agent_authors, 'agent_authors').map((a, i) => {
     const emails = (isObject(a) && a.commit_emails) || [];
     if (!Array.isArray(emails) || emails.some((e) => typeof e !== 'string' || !e.includes('@')))
       fail(`agent_authors[${i}].commit_emails must be a list of addresses`);
@@ -40,7 +41,7 @@ function parsePolicy(text) {
   });
   if (p.reviewer_app && p.agent_authors.some((a) => a.id === p.reviewer_app.id))
     fail('reviewer_app is also an agent author');
-  p.checks = (doc.checks || []).map((c, i) => {
+  p.checks = list(doc.checks, 'checks').map((c, i) => {
     if (!isObject(c) || typeof c.name !== 'string' || !c.name || /^merge-policy\b/.test(c.name) ||
         Object.keys(c).some((k) => !['name', 'app_id', 'optional'].includes(k)) ||
         (c.app_id !== undefined && !(Number.isInteger(c.app_id) && c.app_id > 0)) ||
@@ -59,7 +60,7 @@ function parsePolicy(text) {
       fail('agent_approval must be {"max_changed_files": n, "max_changed_lines": n}');
     p.agent_approval = {max_changed_files: a.max_changed_files, max_changed_lines: a.max_changed_lines};
   }
-  if (doc.audit_issue) {
+  if (doc.audit_issue !== undefined && doc.audit_issue !== null) {
     if (!(Number.isInteger(doc.audit_issue) && doc.audit_issue > 0))
       fail('audit_issue must be an issue number');
     p.audit_issue = doc.audit_issue;
@@ -75,7 +76,7 @@ const person = (user) => user ? {login: user.login, id: user.id, type: user.type
 
 function riskNote(body) {
   const text = String(body || '').replace(/<!--[\s\S]*?(-->|$)/g, '');
-  const m = /^\s*\*\*Risk note:?\*\*:?(.*)$/m.exec(text);
+  const m = /^[ \t]*\*\*Risk note:?\*\*:?(.*)$/m.exec(text);
   return m ? m[1].trim() : '';
 }
 
@@ -142,9 +143,13 @@ function decide(input) {
   catch (e) {
     block('policy-invalid', e.message);
   }
+  // A failed final read is an error, not a move: only a different head or base is stale.
+  const reread = !!input.head_sha_after && !!input.base_ref_after;
   if ((input.expected_head_sha && input.expected_head_sha !== pr.head_sha) ||
-      input.head_sha_after !== pr.head_sha || input.base_ref_after !== pr.base_ref)
+      (reread && (input.head_sha_after !== pr.head_sha || input.base_ref_after !== pr.base_ref)))
     block('head-moved');
+  else if (!reread)
+    block('error', 'the pull request could not be read again');
   if (pr.state !== 'open')
     block('not-open');
   if (pr.draft)

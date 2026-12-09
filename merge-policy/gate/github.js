@@ -6,6 +6,7 @@ const {resolve, loadTiers} = require('../../risk/resolve.js');
 const {changesOf} = require('../../risk/pr.js');
 
 const POLICY_FILE = '.github/merge-policy.json';
+const WORKFLOW_TOKEN = {login: 'github-actions[bot]', id: 41898282};
 const api = process.env.GITHUB_API_URL || 'https://api.github.com';
 
 function client(repo, token) {
@@ -182,4 +183,4 @@ async function postStatus(c, sha, status, targetUrl, self) {
   return true;
 }
 
-module.exports = {POLICY_FILE, client, collect, riskOf, lastStatus, postStatus};
+module.exports = {POLICY_FILE, WORKFLOW_TOKEN, client, collect, riskOf, lastStatus, postStatus};

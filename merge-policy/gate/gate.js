@@ -4,9 +4,8 @@
 
 const fs = require('fs');
 const {decide, parsePolicy} = require('./decide.js');
-const {client, collect, lastStatus, postStatus} = require('./github.js');
+const {client, collect, lastStatus, postStatus, WORKFLOW_TOKEN} = require('./github.js');
 
-const WORKFLOW_TOKEN = {login: 'github-actions[bot]', id: 41898282};
 const CONTEXTS = ['merge-policy', 'merge-policy/agent-merge'];
 const line = (text) => String(text).replace(/[\r\n]+/g, ' ').replace(/::/g, ': :');
 const code = (text) => '`' + String(text).replace(/[`|<>\r\n]/g, '?').slice(0, 300) + '`';
@@ -20,6 +19,11 @@ async function targets(c, name, event, manual) {
   }
   if (event.pull_request)
     return [{number: event.pull_request.number, expected: event.pull_request.head.sha}];
+  // A push of RISK.yaml or the policy file: every open pull request into the default branch, one after another.
+  if (name === 'push') {
+    const open = await c.pages(`pulls?state=open&base=${encodeURIComponent(event.repository.default_branch)}`);
+    return open.items.map((p) => ({number: p.number, expected: p.head.sha}));
+  }
   const run = event.workflow_run;
   if (!run || !/^[0-9a-f]{40}$/.test(String(run.head_sha)))
     return [];
@@ -100,13 +104,14 @@ async function main(env = process.env) {
     catch (e) {
       failed++;
       console.log(`::error title=merge-policy::#${target.number}: ${line(e.message)}`);
-      // Only an open head the event was raised for gets the error; a merged or closed one keeps its record.
-      if (mode !== 'enforce' || !openHead)
+      // Fail closed on the head the event was raised for, even if not read: the audit ignores statuses after the merge.
+      const sha = openHead || target.expected;
+      if (mode !== 'enforce' || !sha)
         continue;
       try {
         for (const context of CONTEXTS) {
-          if (context === CONTEXTS[0] || await lastStatus(c, openHead, context)) {
-            await c.gh(`statuses/${openHead}`, {method: 'POST', body: {context, state: 'failure',
+          if (context === CONTEXTS[0] || await lastStatus(c, sha, context)) {
+            await c.gh(`statuses/${sha}`, {method: 'POST', body: {context, state: 'failure',
               description: `error: ${line(e.message)}`.slice(0, 140), target_url: runUrl}});
           }
         }

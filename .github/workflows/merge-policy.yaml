@@ -31,7 +31,7 @@ jobs:
   gate:
     name: merge-policy
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: ${{ github.event_name == 'push' && 30 || 5 }}  # a push re-decides every open pull request
     environment: ${{ inputs.mode == 'enforce' && !inputs.stand_in && inputs.environment || '' }}
     permissions:
       contents: read        # RISK.yaml and the policy file of the base branch
@@ -62,6 +62,17 @@ jobs:
           # Kill switch of agent merges: off unless `on`.
           MERGE_POLICY_AGENT_MERGE: ${{ vars.MERGE_POLICY_AGENT_MERGE }}
         run: node --version && node merge-policy/gate/gate.js
+      - name: Fail closed without the App token
+        # eligible.js trusts only the App's statuses, so this failure stops agent merges.
+        if: ${{ failure() && steps.app.outcome == 'failure' && (github.event.pull_request.head.sha || github.event.workflow_run.head_sha) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+        run: |
+          for context in merge-policy merge-policy/agent-merge; do
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context="$context" -f state=failure \
+              -f description='error: no token of the merge-policy App' -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          done
       - name: Keep the decision
         if: ${{ always() && hashFiles('merge-policy-*.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
