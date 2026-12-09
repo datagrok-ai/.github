@@ -2,7 +2,8 @@
 # commit status on its head commit. Rules, decision format, callers and activation: merge-policy/gate/README.md
 # Nothing of the pull request is checked out or run: its state is read through the API, RISK.yaml and
 # .github/merge-policy.json come from the base branch, the code from this repository.
-# The caller must run from the default branch: `pull_request_target`, `workflow_run` or `workflow_dispatch`.
+# The caller must run from the default branch: `pull_request_target`, `workflow_run`, `push`, `schedule` (the sweep)
+# or `workflow_dispatch`.
 # Never call it on `pull_request` or `pull_request_review`: there the pull request supplies the workflow.
 # Mode report (default) posts `merge-policy (report)`, always green, with the workflow token.
 # Mode enforce posts `merge-policy` with the token of the merge-policy App: variable MERGE_POLICY_APP_ID, secret

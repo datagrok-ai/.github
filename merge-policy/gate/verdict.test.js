@@ -32,7 +32,7 @@ function input(o = {}) {
     risk: o.risk || {status: 'ok', tier, reasons: [], owners: [], ...TIERS[tier]},
     files: {complete: true, items: []},
     commits: {complete: true, items: o.commits || [{sha: HEAD, author, committer: author, author_email: 'a@x', committer_email: 'a@x'}]},
-    reviews: {complete: true, items: o.reviews || []}, permissions: {alice: 'admin'},
+    reviews: {complete: true, items: o.reviews || []}, dismissals: {complete: true, items: []}, permissions: {alice: 'admin'},
     checks: {complete: true, runs: [], statuses: []}, errors: o.errors || [],
   };
 }

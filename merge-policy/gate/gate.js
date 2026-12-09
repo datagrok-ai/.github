@@ -6,15 +6,17 @@
 
 const fs = require('fs');
 const {decide, parsePolicy} = require('./decide.js');
-const {client, collect, postStatus} = require('./github.js');
+const {EVALUATING, client, collect, lastStatus, postStatus} = require('./github.js');
 
 const WORKFLOW_TOKEN = {login: 'github-actions[bot]', id: 41898282};
 // Text that came from the pull request, made inert for Markdown and for workflow commands.
 const code = (text) => '`' + String(text).replace(/[`|<>\r\n]/g, '?').slice(0, 300) + '`';
 const line = (text) => String(text).replace(/[\r\n]+/g, ' ').replace(/::/g, ': :');
+const cut = (s) => s.length > 140 ? s.slice(0, 137) + '...' : s;
+const CONTEXTS = ['merge-policy', 'merge-policy/agent-merge'];
 
 // The pull requests an event is about, each with the head commit the event was raised for.
-async function targets(c, name, event, manual) {
+async function targets(c, name, event, manual, mode) {
   if (name === 'workflow_dispatch') {
     if (!/^[1-9][0-9]{0,8}$/.test(String(manual)))
       throw new Error('workflow_dispatch needs the number of a pull request');
@@ -28,6 +30,23 @@ async function targets(c, name, event, manual) {
     if (!open.complete)
       throw new Error('too many open pull requests');
     return open.items.map((p) => ({number: p.number, expected: null}));
+  }
+  // The sweep: every open pull request whose status is not a pass is decided again, so one that waits for a check
+  // whose completion started no run (a CI workflow missing from the caller's list, a status from outside Actions,
+  // an API error) does not wait for ever. A pass is left alone: no flicker, no growing list of statuses.
+  if (name === 'schedule') {
+    const base = (event.repository && event.repository.default_branch) || (await c.gh('')).default_branch;
+    const open = await c.pages(`pulls?state=open&base=${encodeURIComponent(base)}`);
+    if (!open.complete)
+      throw new Error('too many open pull requests');
+    const out = [];
+    for (const p of open.items) {
+      const last = await lastStatus(c, p.head.sha, mode === 'enforce' ? 'merge-policy' : 'merge-policy (report)');
+      const passes = last && last.state === 'success' && (mode === 'enforce' || /^report only: would pass/.test(last.description || ''));
+      if (!passes)
+        out.push({number: p.number, expected: p.head.sha});
+    }
+    return out;
   }
   const run = event.workflow_run;
   if (!run || !/^[0-9a-f]{40}$/.test(String(run.head_sha)))
@@ -60,8 +79,7 @@ function summary(d) {
   return out.join('\n') + '\n\n';
 }
 
-async function main() {
-  const env = process.env;
+async function main(env = process.env) {
   const mode = env.MERGE_POLICY_MODE === 'enforce' ? 'enforce' : 'report';
   // An enforcing status from the workflow token proves nothing: any workflow in a pull request can post one.
   if (mode === 'enforce' && env.MERGE_POLICY_APP_TOKEN !== 'true' && env.MERGE_POLICY_STAND_IN !== 'true')
@@ -69,41 +87,101 @@ async function main() {
   const c = client(env.GITHUB_REPOSITORY, env.GH_TOKEN);
   const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const runUrl = `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
-  const list = await targets(c, env.GITHUB_EVENT_NAME, event, env.MERGE_POLICY_PR);
+  const list = await targets(c, env.GITHUB_EVENT_NAME, event, env.MERGE_POLICY_PR, mode);
   if (!list.length)
     console.log('No pull request for this event');
+  let failed = 0;
   for (const target of list) {
-    const input = await collect(c, target.number, {
-      mode, killSwitch: env.MERGE_POLICY_AGENT_MERGE === 'on', expectedHeadSha: target.expected,
-    });
-    const decision = {...decide(input), evaluated_at: new Date().toISOString(), run_url: runUrl};
-    fs.writeFileSync(`merge-policy-${target.number}.json`, JSON.stringify(decision, null, 2) + '\n');
-    if (env.GITHUB_STEP_SUMMARY)
-      fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summary(decision));
-    // A closed pull request gets no status, and neither does a commit that is no longer the head: this run is stale,
-    // the run for the new head decides.
-    const stale = decision.reasons.find((r) => ['head-moved', 'not-open'].includes(r.code));
-    if (stale) {
-      console.log(`::notice title=merge-policy::#${target.number}: nothing posted (${stale.code}${stale.detail ? ': ' + line(stale.detail) : ''})`);
-      continue;
-    }
-    let self = WORKFLOW_TOKEN;
+    let since = null;
+    let head = null;
     try {
-      self = (env.MERGE_POLICY_APP_TOKEN === 'true' && parsePolicy(input.policy_text).status_app) || WORKFLOW_TOKEN;
+      // Up to three evaluations: when another run posted a decision for this commit while this one was reading, this
+      // one may have read the older state, so it reads again instead of overwriting (runs of different concurrency
+      // groups: a push, a manual run, the sweep). The third posts in any case.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const input = await collect(c, target.number, {
+          mode, killSwitch: env.MERGE_POLICY_AGENT_MERGE === 'on', expectedHeadSha: target.expected,
+          // Fail closed if this run dies: a pass on the head becomes `pending` before anything else is read. Not for
+          // a run that is already stale, which must leave the head alone.
+          onHead: async (sha) => {
+            head = sha;
+            since = c.serverTime;
+            if (mode !== 'enforce' || attempt > 1 || (target.expected && target.expected !== sha))
+              return;
+            for (const context of CONTEXTS) {
+              const last = await lastStatus(c, sha, context);
+              if (last && last.state === 'success')
+                await c.gh(`statuses/${sha}`, {method: 'POST', body: {context, state: 'pending', description: EVALUATING, target_url: runUrl}});
+            }
+          },
+        });
+        const decision = {...decide(input), evaluated_at: new Date().toISOString(), run_url: runUrl, attempt};
+        fs.writeFileSync(`merge-policy-${target.number}.json`, JSON.stringify(decision, null, 2) + '\n');
+        // A closed pull request gets no status, and neither does a commit that is no longer the head: this run is
+        // stale, the run for the new head decides.
+        const stale = decision.reasons.find((r) => ['head-moved', 'not-open'].includes(r.code));
+        if (stale) {
+          if (env.GITHUB_STEP_SUMMARY)
+            fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summary(decision));
+          console.log(`::notice title=merge-policy::#${target.number}: nothing posted (${stale.code}${stale.detail ? ': ' + line(stale.detail) : ''})`);
+          break;
+        }
+        let self = WORKFLOW_TOKEN;
+        try {
+          self = (env.MERGE_POLICY_APP_TOKEN === 'true' && parsePolicy(input.policy_text).status_app) || WORKFLOW_TOKEN;
+        }
+        catch (_) {}
+        const sha = input.pull_request.head_sha;
+        let later = false;
+        for (const status of decision.statuses) {
+          const last = await lastStatus(c, sha, status.context);
+          later = later || !!(last && last.creator && last.creator.id === self.id && last.description !== EVALUATING &&
+            last.target_url !== runUrl && since && Date.parse(last.created_at) >= since);
+        }
+        if (later && attempt < 3) {
+          console.log(`#${target.number} ${sha}: another run posted while this one read; reading again`);
+          continue;
+        }
+        if (env.GITHUB_STEP_SUMMARY)
+          fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summary(decision));
+        for (const status of decision.statuses) {
+          const posted = await postStatus(c, sha, status, runUrl, self);
+          console.log(`#${target.number} ${sha} ${status.context}: ${status.state}, ${line(status.description)}${posted ? '' : ' (unchanged)'}`);
+        }
+        break;
+      }
     }
-    catch (_) {}
-    for (const status of decision.statuses) {
-      const posted = await postStatus(c, input.pull_request.head_sha, status, runUrl, self);
-      console.log(`#${target.number} ${input.pull_request.head_sha} ${status.context}: ${status.state}, ${line(status.description)}${posted ? '' : ' (unchanged)'}`);
+    catch (e) {
+      failed++;
+      console.log(`::error title=merge-policy::#${target.number}: ${line(e.message)}`);
+      // Fail closed: the error replaces whatever an earlier run said about the commit of the event (the head, unless
+      // this run was stale anyway). Report mode stays green.
+      const sha = target.expected || head || e.headSha;
+      if (mode !== 'enforce' || !sha)
+        continue;
+      try {
+        for (const context of CONTEXTS) {
+          const last = context === CONTEXTS[0] ? null : await lastStatus(c, sha, context);
+          if (context === CONTEXTS[0] || last)
+            await c.gh(`statuses/${sha}`, {method: 'POST', body: {context, state: 'failure',
+              description: cut(`error: ${line(e.message)}`), target_url: runUrl}});
+        }
+        console.log(`#${target.number} ${sha}: failure posted`);
+      }
+      catch (e2) {
+        console.log(`::error title=merge-policy::#${target.number}: the failure could not be posted either: ${line(e2.message)}`);
+      }
     }
   }
+  if (failed)
+    throw new Error(`${failed} of ${list.length} pull requests not decided`);
 }
 
-module.exports = {targets, summary};
+module.exports = {targets, summary, main};
 
 if (require.main === module) {
   main().catch((e) => {
-    // No status is posted on an error: in enforce mode a required status that is absent blocks the merge.
+    // Errors about one pull request were posted on it as a failure; this is the run's own exit code.
     console.log(`::error title=merge-policy::${line(e.message)}`);
     process.exitCode = 1;
   });

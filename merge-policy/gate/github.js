@@ -29,6 +29,10 @@ function client(repo, token) {
       },
       body: options.body ? JSON.stringify(options.body) : undefined,
     });
+    // GitHub's clock, for "was this status posted after my evaluation started".
+    const date = Date.parse(response.headers.get('date') || '');
+    if (!Number.isNaN(date))
+      self.serverTime = date;
     if (options.optional && response.status === 404)
       return undefined;
     if (!response.ok)
@@ -48,7 +52,8 @@ function client(repo, token) {
     }
     return {complete: false, items};
   }
-  return {repo, gh, pages};
+  const self = {repo, gh, pages, serverTime: null};
+  return self;
 }
 
 const user = (u) => u && Number.isInteger(u.id) ? {login: u.login, id: u.id, type: u.type} : null;
@@ -60,7 +65,8 @@ function resolveRisk(riskText, paths) {
     const file = path.join(dir, RISK_FILE);
     if (riskText !== undefined)
       fs.writeFileSync(file, riskText);
-    const out = execFileSync(process.execPath, [RESOLVER, '--risk', file, '--paths', '-', '-z'],
+    // No changed files is a decision too (`no-changes`, tier 3), not an error of the resolver.
+    const out = execFileSync(process.execPath, [RESOLVER, '--risk', file, '--paths', '-', '-z', '--allow-empty'],
       {input: paths.join('\0'), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024});
     return JSON.parse(out);
   }
@@ -69,7 +75,36 @@ function resolveRisk(riskText, paths) {
   }
 }
 
+// `Co-authored-by:` trailers of a commit message: name and address.
+function coAuthors(message) {
+  const out = [];
+  for (const m of String(message || '').matchAll(/^co-authored-by:[ \t]*(.*?)[ \t]*<([^<>\s]+@[^<>\s]+)>[ \t]*$/gim))
+    out.push({name: m[1].slice(0, 100), email: m[2].toLowerCase()});
+  return out;
+}
+
+// The account behind an address: a GitHub noreply address names it; any other address is looked up among the
+// repository's commits. null when no account has it.
+async function accountOf(c, email, cache) {
+  if (cache.has(email))
+    return cache.get(email);
+  let found = null;
+  const m = /^(?:(\d+)\+)?([a-z0-9-]+(?:\[bot\])?)@users\.noreply\.github\.com$/i.exec(email);
+  if (m) {
+    const u = await c.gh(`${api}/users/${encodeURIComponent(m[2])}`, {optional: true});
+    found = u && (!m[1] || String(u.id) === m[1]) ? user(u) : null;
+  }
+  else {
+    const commits = await c.gh(`commits?author=${encodeURIComponent(email)}&per_page=1`);
+    found = Array.isArray(commits) && commits[0] ? user(commits[0].author) : null;
+  }
+  cache.set(email, found);
+  return found;
+}
+
 // The input of decide() for the pull request as it is now. A failed call is recorded in `errors`, which blocks.
+// A failure to read the repository or the pull request itself throws; `error.headSha` then names the head if known.
+// `options.onHead(sha)` runs as soon as the head commit is known, before anything else is read.
 async function collect(c, number, options = {}) {
   const errors = [];
   const attempt = async (what, fallback, f) => {
@@ -81,9 +116,24 @@ async function collect(c, number, options = {}) {
       return fallback;
     }
   };
-  const repository = await c.gh('');
   const pr = await c.gh(`pulls/${number}`);
   const head = pr.head.sha;
+  try {
+    if (options.onHead)
+      await options.onHead(head);
+  }
+  catch (e) {
+    e.headSha = head;
+    throw e;
+  }
+  let repository;
+  try {
+    repository = await c.gh('');
+  }
+  catch (e) {
+    e.headSha = head;
+    throw e;
+  }
   const input = {
     repository: c.repo,
     default_branch: repository.default_branch,
@@ -97,7 +147,7 @@ async function collect(c, number, options = {}) {
       head_repository: pr.head.repo ? pr.head.repo.full_name : null,
       changed_files: pr.changed_files, additions: pr.additions, deletions: pr.deletions,
     },
-    base_sha: null, policy_text: undefined, risk: null, permissions: {}, errors,
+    base_sha: null, policy_text: undefined, risk: null, permissions: {}, errors, dismissals: {complete: false, items: []},
     files: {complete: false, items: []}, commits: {complete: false, items: []}, reviews: {complete: false, items: []},
     checks: {complete: false, runs: [], statuses: []},
   };
@@ -121,10 +171,19 @@ async function collect(c, number, options = {}) {
   await attempt('commits', null, async () => {
     // GitHub lists at most 250 commits of a pull request.
     const commits = await c.pages(`pulls/${number}/commits`, undefined, 3);
-    input.commits = {complete: commits.complete && commits.items.length === pr.commits, items: commits.items.map((x) => ({
+    const items = commits.items.map((x) => ({
       sha: x.sha, author: user(x.author), committer: user(x.committer),
       author_email: x.commit.author && x.commit.author.email, committer_email: x.commit.committer && x.commit.committer.email,
-    }))};
+      co_authors: coAuthors(x.commit.message),
+    }));
+    const cache = new Map();
+    if (new Set(items.flatMap((x) => x.co_authors.map((a) => a.email))).size > 20)
+      throw new Error('more than 20 co-author addresses');
+    for (const x of items) {
+      for (const a of x.co_authors)
+        a.user = await accountOf(c, a.email, cache);
+    }
+    input.commits = {complete: commits.complete && commits.items.length === pr.commits, items};
   });
 
   await attempt('reviews', null, async () => {
@@ -132,7 +191,14 @@ async function collect(c, number, options = {}) {
     input.reviews = {complete: reviews.complete, items: reviews.items.map((x) => ({
       id: x.id, user: user(x.user), state: x.state, commit_id: x.commit_id, submitted_at: x.submitted_at,
     }))};
-    const people = latestReviews(input.reviews.items).filter((x) => x.user.type === 'User').map((x) => x.user.login);
+    // Who dismissed which review, and what that review was: the reviews API only says DISMISSED.
+    const timeline = await c.pages(`issues/${number}/timeline`, undefined, 10);
+    input.dismissals = {complete: timeline.complete, items: timeline.items.filter((e) => e.event === 'review_dismissed' &&
+      e.dismissed_review).map((e) => ({review_id: e.dismissed_review.review_id, state: String(e.dismissed_review.state || ''),
+      actor: user(e.actor)}))};
+    const people = [...new Set([
+      ...latestReviews(input.reviews.items).filter((x) => x.user.type === 'User').map((x) => x.user.login),
+      ...input.dismissals.items.filter((x) => x.actor && x.actor.type === 'User').map((x) => x.actor.login)])];
     if (people.length > 50)
       throw new Error('too many reviewers');
     for (const login of people)
@@ -163,6 +229,8 @@ async function lastStatus(c, sha, context) {
   return statuses.items.find((s) => s.context === context);
 }
 
+const EVALUATING = 'evaluating…';
+
 // The same status is not posted twice. `self` is the account this token posts as: somebody else's status with the
 // same text does not count as ours.
 async function postStatus(c, sha, status, targetUrl, self) {
@@ -173,4 +241,4 @@ async function postStatus(c, sha, status, targetUrl, self) {
   return true;
 }
 
-module.exports = {POLICY_FILE, client, collect, lastStatus, postStatus, user};
+module.exports = {POLICY_FILE, EVALUATING, client, collect, coAuthors, lastStatus, postStatus, user};

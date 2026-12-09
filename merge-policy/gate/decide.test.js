@@ -39,11 +39,13 @@ function input(o = {}) {
     base_ref_after: o.base_after || o.base || 'master', base_sha: 'd'.repeat(40),
     policy_text: o.policy_text !== undefined ? o.policy_text : JSON.stringify({...POLICY, ...(o.policy || {})}),
     pull_request: {number: 7, state: o.state || 'open', draft: o.draft === true, author, body: o.body === undefined ? NOTE : o.body,
-      base_ref: o.base || 'master', base_repository: 'o/r', head_sha: HEAD, head_repository: o.head_repo || 'o/r'},
+      base_ref: o.base || 'master', base_repository: 'o/r', head_sha: HEAD, head_repository: o.head_repo || 'o/r',
+      changed_files: 2, additions: 10, deletions: 3, ...(o.size || {})},
     risk: o.risk !== undefined ? o.risk : {status: 'ok', tier, reasons: [], owners: ['@alice'], ...TIERS[tier]},
     files: {complete: o.files_complete !== false, items: o.files || []},
     commits: {complete: o.commits_complete !== false, items: o.commits || [commit(author)]},
     reviews: {complete: o.reviews_complete !== false, items: o.reviews || []},
+    dismissals: {complete: o.dismissals_complete !== false, items: o.dismissals || []},
     permissions: {alice: 'admin', bob: 'write', carol: 'read', ...(o.permissions || {})},
     checks: {complete: o.checks_complete !== false, runs: o.runs || [], statuses: o.statuses || []},
     errors: o.errors || [],
@@ -152,10 +154,16 @@ test('changes requested blocks, also from an older commit, until that reviewer a
   assert.strictEqual(d.mergeable_by_policy, true);
 });
 
-test('a dismissed approval does not count; a later comment does not hide an approval', () => {
-  let d = decide(input({reviews: [review(HUMAN2), review(HUMAN2, 'DISMISSED')]}));
-  assert.strictEqual(d.mergeable_by_policy, false);
-  assert.strictEqual(d.reviews[0].why, 'dismissed');
+test('a dismissed approval does not count, whoever dismissed it; a later comment does not hide an approval', () => {
+  for (const actor of [AGENT, HUMAN]) {
+    const dismissed = review(HUMAN2, 'DISMISSED');
+    const d = decide(input({author: AGENT, reviews: [review(REVIEWER, 'APPROVED', OLD), dismissed],
+      dismissals: [{review_id: dismissed.id, state: 'approved', actor}]}));
+    assert.strictEqual(d.mergeable_by_policy, false, actor.login);
+    assert.strictEqual(d.state, 'pending', actor.login);
+    assert.ok(d.reviews.find((v) => v.reviewer.id === HUMAN2.id).why.startsWith('dismissed by'), actor.login);
+  }
+  let d;
   d = decide(input({reviews: [review(HUMAN2), review(HUMAN2, 'COMMENTED')]}));
   assert.strictEqual(d.mergeable_by_policy, true);
   assert.strictEqual(latestReviews([review(HUMAN2, 'PENDING'), {id: 1e9, user: null, state: 'APPROVED'}]).length, 0);
@@ -328,4 +336,71 @@ test('a risk decision with a reason, or with the agent merge taken away by a rul
   assert.strictEqual(d.mergeable_by_policy, false);
   d = decide(input({risk: {status: 'ok', tier: 0, reasons: [], ...TIERS[0], agent_merge_allowed: 'yes'}, author: AGENT, reviews: [review(HUMAN)]}));
   assert.strictEqual(d.agent_merge_eligible, false);
+});
+
+// H1: an agent with pull request write access dismisses the human's request for changes.
+test('a request for changes stays until a human with write access who did not write the pull request dismisses it', () => {
+  const run = (actor, o = {}) => {
+    const objection = review(HUMAN2, 'DISMISSED');
+    return decide(input({author: o.author || AGENT, commits: o.commits, permissions: o.permissions,
+      reviews: [review(REVIEWER), objection],
+      dismissals: actor === undefined ? [] : [{review_id: objection.id, state: o.state || 'changes_requested', actor}]}));
+  };
+  // [who dismissed, extra, blocks]
+  const table = [
+    ['the author agent', AGENT, {}, true],
+    ['another bot', OTHER_BOT, {}, true],
+    ['the reviewer App', REVIEWER, {}, true],
+    ['a reader', READER, {}, true],
+    ['nobody known (no timeline event)', undefined, {}, true],
+    ['an event without an actor', null, {}, true],
+    ['the human author', HUMAN, {author: HUMAN}, true],
+    ['a human committer', HUMAN, {commits: [commit(AGENT), commit(HUMAN, AGENT)]}, true],
+    ['a human with write access', HUMAN, {}, false],
+    ['the reviewer themself', HUMAN2, {}, false],
+  ];
+  for (const [who, actor, o, blocks] of table) {
+    const d = run(actor, o);
+    assert.strictEqual(codes(d).includes('changes-requested'), blocks, who);
+    assert.strictEqual(d.state, blocks ? 'failure' : 'success', who);
+    assert.strictEqual(d.agent_merge_eligible, !blocks && !o.author, who);
+  }
+  // A dismissed comment never blocks.
+  assert.strictEqual(run(AGENT, {state: 'commented'}).state, 'success');
+  // The timeline must be complete.
+  const d = decide(input({reviews: [review(HUMAN2)], dismissals_complete: false}));
+  assert.ok(codes(d).includes('incomplete'));
+});
+
+// M1: the size limit of agent approvals holds in the gate, not only in the reviewer workflow.
+test('an approval by the reviewer App counts only within agent_approval', () => {
+  const cases = [
+    [{changed_files: 20, additions: 300, deletions: 100}, true],
+    [{changed_files: 21, additions: 1, deletions: 0}, false],
+    [{changed_files: 1, additions: 300, deletions: 101}, false],
+    [{changed_files: undefined, additions: undefined, deletions: undefined}, false],
+  ];
+  for (const [size, counts] of cases) {
+    const d = decide(input({author: AGENT, size, reviews: [review(REVIEWER)]}));
+    assert.strictEqual(d.mergeable_by_policy, counts, JSON.stringify(size));
+    if (!counts)
+      assert.match(d.reviews[0].why, /too large for an agent approval/);
+  }
+  // A human approval has no size limit; the policy file can set its own.
+  assert.strictEqual(decide(input({size: {changed_files: 900, additions: 9e4}, reviews: [review(HUMAN2)]})).mergeable_by_policy, true);
+  assert.strictEqual(decide(input({author: AGENT, size: {changed_files: 30}, policy: {agent_approval: {max_changed_files: 40, max_changed_lines: 400}},
+    reviews: [review(REVIEWER)]})).mergeable_by_policy, true);
+});
+
+// L2: people named in Co-authored-by trailers wrote the pull request.
+test('a co-author tied to an account cannot approve; an address without one is reported', () => {
+  const co = (user, email = 'x@example.com') => ({...commit(HUMAN), co_authors: [{name: 'n', email, user}]});
+  let d = decide(input({commits: [co(HUMAN2)], reviews: [review(HUMAN2)]}));
+  assert.strictEqual(d.mergeable_by_policy, false);
+  assert.strictEqual(d.reviews[0].why, 'wrote the pull request');
+  d = decide(input({commits: [co(null, 'noreply@anthropic.com')], reviews: [review(HUMAN2)]}));
+  assert.strictEqual(d.mergeable_by_policy, true);
+  assert.match(d.notes[0], /noreply@anthropic.com/);
+  d = decide(input({author: AGENT, commits: [co(null, 'autofix@noreply.example')], reviews: [review(HUMAN2)]}));
+  assert.deepStrictEqual(d.notes, []);
 });

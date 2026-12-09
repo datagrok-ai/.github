@@ -19,20 +19,31 @@ requires the status. The default mode is `report`.
 | `status: fallback`, or no decision | never: blocked |
 
 - An approval counts only on the head commit, in its latest state for that reviewer, and never from someone
-  who wrote the pull request: its author, the author or committer of any of its commits. Two Apps are the same
-  account only by numeric id and login together.
+  who wrote the pull request: its author, the author or committer of any of its commits, or a person its
+  `Co-authored-by:` trailers name when GitHub ties the address to an account (a noreply address, or an address
+  of a commit in the repository). A trailer address no account owns is reported in `notes`, not blocking: a
+  trailer is free text, and agents add their own. Two Apps are the same account only by numeric id and login
+  together.
+- An approval by the reviewer App counts only within `agent_approval` (files and changed lines); a larger
+  pull request needs a human, whatever the reviewer workflow did.
 - A human is an account of type `User` with `write`, `maintain` or `admin` on the repository. A bot is never a
   human. The only bot whose approval counts is `reviewer_app` of the policy file.
 - A pull request opened by a bot merges without a human approval only when it is eligible for agent merge
   (`agent_prs_without_human: eligible_only`, the default). `by_tier` lets the reviewer App approve a bot's tier 1
   pull request, as `SDLC.md` reads; then a person, or any App with write access, can merge it.
 - A request for changes from a human with write access or from the reviewer App blocks, on any commit, until
-  that reviewer approves or the review is dismissed.
+  that reviewer approves, or a human with write access who did not write the pull request dismisses it. The
+  dismisser comes from the `review_dismissed` event of the timeline: a dismissal by a bot (the agent App has
+  pull requests write and can dismiss), by the author or a committer, by a reader, or one the timeline does not
+  explain leaves it blocking. A dismissed approval counts for nothing, whoever dismissed it.
 - Required checks are listed in the policy file. Missing or running: the gate waits. Failed, cancelled, timed
   out, neutral or skipped: blocked. `"optional": true` accepts missing, skipped and neutral, never failed.
 - The base must be the default branch of the repository. Draft: blocked.
 - Any failed API call, an incomplete list (files over 3000, commits over 250, more pages than the gate reads),
-  a commit whose author GitHub cannot name, an invalid policy file, a head commit that moved: blocked.
+  a commit whose author or committer GitHub cannot name, an invalid policy file, a head commit that moved:
+  blocked. An unnamed commit author blocks rather than voiding one approver: nobody can tell whose approval it
+  voids; the fix is to link the address to the account, or `commit_emails` for an agent.
+- A pull request with no changed files is tier 3 (`no-changes`): blocked without a risk note and a human.
 - `agent_merge_eligible` = mergeable by policy, and the risk decision allows agent merge (tier 0 today), and
   the author is one of `agent_authors`, and the pull request is not from a fork, and the variable
   `MERGE_POLICY_AGENT_MERGE` is `on`. The variable is the kill switch: unset means off.
@@ -74,11 +85,12 @@ the statuses. Schema 1:
 | `pull_request` | `number`, `author`, `author_is_agent`, `base_ref`, `base_sha`, `head_sha`, `draft`, `fork` |
 | `risk` | `status`, `tier`, `required_review`, `risk_note_required`, `agent_merge_allowed`, `reasons`, `owners`, `risk_sha` (the base commit `RISK.yaml` was read at) |
 | `required_review` | what this pull request needs: the tier's, or `human` for a bot's pull request that is not eligible |
-| `reviews[]` | latest review of each reviewer: `reviewer`, `state`, `commit_id`, `kind` (`human`, `reviewer_app`, `other`), `counted`, `why` |
+| `reviews[]` | latest review of each reviewer: `reviewer`, `state`, `commit_id`, `kind` (`human`, `reviewer_app`, `other`), `counted`, `objects` (blocks as a request for changes), `dismissed_by`, `why` |
 | `checks[]` | `name`, `app_id`, `optional`, `result` (`success`, `pending`, `missing`, `failed`, `neutral`, `skipped`, `unknown`), `ok` |
 | `mergeable_by_policy`, `agent_merge_eligible` | the two answers |
 | `state` | `success`, `pending` (waiting for an approval or a check) or `failure` |
 | `reasons[]` | `code`, `detail`, `blocks` (false: waits) |
+| `notes[]` | reported, never blocking: co-author addresses no account owns |
 | `agent_merge_reasons[]` | why the agent may not merge |
 | `statuses[]` | what was posted |
 
@@ -94,6 +106,10 @@ A report status has another name, so no ruleset can require it and it never read
 no status: a required status that is absent blocks. The gate posts nothing on a commit that is no longer the
 head, and nothing twice.
 
+Fail closed (enforce): before reading anything else the gate turns a `success` on the head into `pending`
+(`evaluating…`), so a run that dies leaves no pass behind; when reading fails it posts `failure` with the error
+on the event's commit (`error: GET ...: HTTP 502`) and the run fails. Report mode posts no error.
+
 ## When it runs
 
 Only code of the default branch may decide. `pull_request` and `pull_request_review` take the workflow from
@@ -104,13 +120,26 @@ the pull request, so they are never callers.
 | private (`core`, `private`) | `pull_request_target` for the pull request itself; `workflow_run` of a do-nothing ping for reviews and of the CI workflows for checks |
 | `public` | `workflow_run` only: of a ping on `pull_request` and `pull_request_review`, and of the CI workflows (`pull_request_target` is off there by default) |
 | all | `push` to the default branch touching `RISK.yaml` or `.github/merge-policy.json`: every open pull request is decided again (`risk_sha` moves) |
+| all | `schedule`, every 30 minutes (the sweep): every open pull request whose status is not a pass is decided again |
 | all | `workflow_dispatch` with a number |
 
 Callers: [examples/](examples). The ping workflow decides nothing; a pull request that deletes it only loses
 re-evaluation on its own reviews (a stale pass after a dismissal is then possible; the audit catches the merge).
 
+`workflow_run.workflows` of the caller must name every CI workflow whose checks the policy requires: a check
+completing in an unlisted workflow starts no run, and the pull request waits. The sweep is the backstop for
+that, for statuses posted from outside Actions (which start no workflow) and for runs that failed on an API
+error. `check_suite` cannot do it: GitHub starts no workflow for a check suite that Actions created. A pass is
+never swept, so passing pull requests get no repeated statuses (GitHub keeps at most 1000 per commit and context).
+
+Order: the caller runs one evaluation at a time per head commit. Runs of other groups (push, manual, the sweep)
+can overlap: before posting, the gate checks whether another run posted a decision on the commit while it was
+reading, and if so reads again (up to three times), so an older reading does not overwrite a newer one.
+
 The event's head commit is only compared: the gate reads the pull request again, and if the head moved it posts
-nothing. A re-run of an old run therefore posts nothing on the new head and nothing on the old one.
+nothing. A re-run of an old run therefore posts nothing on the new head and nothing on the old one. A re-run
+with the head unchanged decides the pull request as it is now, but with the caller of the original run's commit
+(its mode and gate ref): see Bypasses.
 
 ### Merge queue (public): designed, not built, not run
 
@@ -186,26 +215,44 @@ nothing twice. Reading rule suites and ruleset history needs `administration: re
 
 ## Activation
 
-In this order; each step is a separate change reviewed on its own. **User** marks org-admin actions.
+In this order; each step is a separate change reviewed on its own. **User** marks org-admin actions. A step
+that names a dependency must not start before it.
 
 1. **User**: create App `datagrok-merge-policy`: repository permissions commit statuses write, pull requests
    read, contents read, checks read, administration read, issues write (audit comments and issue); no events.
-   Install on the target repositories only.
-2. **User**: create App `datagrok-reviewer`: pull requests write, contents read. Never the same App as an agent
-   author.
+   Install on the target repositories only. It must not be a bypass actor of any ruleset.
+2. **User**: create App `datagrok-reviewer`, dedicated to the second-agent review and used by nothing else (no
+   other workflow, agent or person holds its key): pull requests write, contents read. Never the same App as an
+   agent author. Its approvals count, so anything else holding the key could approve.
 3. **User**: give `datagrokci` commit statuses read (for `eligible.js`).
 4. **User**, per repository: environment `merge-policy` limited to the default branch, holding
    `MERGE_POLICY_APP_KEY` and `AGENT_REVIEW_APP_KEY`; variables `MERGE_POLICY_APP_ID`, `AGENT_REVIEW_APP_ID`.
 5. **User**: move `DATAGROKCI_APP_KEY` out of the org secrets readable by `public` and `help` workflows into such
    an environment. Until then any same-repository branch can mint that App's token, so "the author is the agent
-   App" proves nothing.
+   App" proves nothing. **Hard dependency of step 13.**
 6. **User**: turn off "Allow GitHub Actions to create and approve pull requests" (on in core and private today).
-7. Commit `.github/merge-policy.json` with the real ids (`gh api users/<slug>[bot] --jq .id`) and the callers in
-   `report` mode; read the reports for a few weeks.
-8. **User**: ruleset on the default branch: pull request, dismiss stale approvals, approval of the last push,
-   required status `merge-policy` with `integration_id` = the merge-policy App's id. No bypass for `datagrokci`
-   or any agent App (it has none today). Only then switch the caller to `enforce`.
-9. **User**: set `MERGE_POLICY_AGENT_MERGE=on` when agents may merge; unset is the kill switch.
+7. Commit `.github/merge-policy.json` with the real ids (`gh api users/<slug>[bot] --jq .id`), and the callers
+   in `report` mode, on the default branch:
+   - `.github/workflows/merge-policy.yaml` from [examples/](examples), with `workflow_run.workflows` listing
+     `Merge policy ping` and the `name:` of every workflow whose checks `checks` of the policy file names;
+   - `.github/workflows/merge-policy-ping.yaml`; it must be on the default branch, or reviews and dismissals
+     start no run;
+   - `.github/workflows/agent-review.yaml` with `workflows:` naming the review workflow (Claude), and the change
+     of the Claude workflow in [examples/claude-verdict.md](examples/claude-verdict.md) that uploads the verdict.
+   Read the reports for a few weeks.
+8. Switch the caller to `enforce` (on the default branch) while the ruleset does not yet require the status:
+   the `merge-policy` status starts to appear, nothing is blocked by it yet.
+9. Re-evaluate every open pull request so each head has an enforcing status: `gh workflow run merge-policy.yaml
+   -f pr=<n>` for each (`gh pr list --state open --json number --jq '.[].number'`), or wait for the sweep.
+10. **User**: ruleset on the default branch: pull request, dismiss stale approvals, approval of the last push,
+    required status `merge-policy` with `integration_id` = the merge-policy App's id. No bypass for
+    `datagrokci`, the merge-policy App, the reviewer App or any agent App (none has one today).
+11. Autofix (ops-agents): `DG_AUTOFIX_POLICY_DIR` = a checkout of `datagrok-ai/.github` at `main`, and the
+    pipeline App's key (`GITHUB_APP_ID`, `GITHUB_APP_KEY_FILE`): auto-merge runs only with that App's token and
+    refuses `GITHUB_TOKEN`/`GH_TOKEN`.
+12. Autofix: `DG_AUTOFIX_AUTO_MERGE=1`.
+13. **User**: set `MERGE_POLICY_AGENT_MERGE=on` when agents may merge; unset is the kill switch. **Only after
+    step 5** (the key move) and steps 10-12.
 
 Not required by GitHub and so a policy only: "the author does not merge their own pull request".
 
@@ -221,10 +268,15 @@ What an agent with the author App's rights (contents write, pull requests write)
 | Approve with the workflow token | not the reviewer App; the setting must be off (step 6) | unit test; setting reasoned |
 | Approve through another installed App with PR write (`claude`, `chatgpt-codex-connector`, `atlassian`, ...) | only `reviewer_app` counts, by id and login | unit test |
 | Push after the approval | status keyed to the head commit; dismiss stale; approval of the last push | sandbox #1 |
+| Dismiss a human's request for changes (the agent App has pull requests write) | the gate reads who dismissed it from the timeline; only a human with write access who did not write the pull request lifts it | unit test; live: a dismissal re-runs the gate, which reads the timeline (sandbox `fx-*`) |
+| Approve a large change through the reviewer App | `agent_approval` caps are applied by the gate, not only by the reviewer workflow | unit test |
+| Hold the reviewer App's key elsewhere | dedicated App (activation step 2); its key only in the default-branch environment | reasoned |
 | Lower its tier in `RISK.yaml` | read from the base; `RISK.yaml` is tier 3 | sandbox #8 |
 | Retarget to a branch with a laxer `RISK.yaml` | base must be the default branch | sandbox #3 |
 | Path with a line separator to slip past a rule | gate and resolver refuse: tier 3, blocked | sandbox #15 |
-| Re-run an old gate run | re-reads the head, posts nothing if it moved | sandbox #1 |
+| Re-run an old gate run | needs actions write, which the agent App lacks. It re-reads the pull request and posts nothing if the head moved; with the head unchanged it posts a fresh decision, but with the caller and gate ref of the original run's commit: after a caller change (mode, `ref`, `stand_in`) an old run re-run by a person uses the old ones. Callers take the gate from `@main`; keep `stand_in` out of real callers | sandbox #1 (head moved); unchanged-head case reasoned |
+| Race two runs so an older reading posts last (a push or manual run beside an event run) | one run per head commit; across groups the gate reads again when another run posted meanwhile | unit test of the sweep; ordering by reasoning |
+| Make the gate fail so an older pass stays | a pass turns `pending` before reading; an error posts `failure` | unit test; sandbox `fx-*` |
 | Merge with admin rights | `datagrokci` is no bypass actor; an admin merge is an audited override | sandbox #4, #13, #16 |
 | Disable the ruleset | ruleset history copied to the audit issue | needs the App (403 with the workflow token) |
 | Mint the agent App's token from a public workflow | step 5 | reasoned |
@@ -235,11 +287,13 @@ What an agent with the author App's rights (contents write, pull requests write)
 
 - An approval counts only on the head commit. A queue that updates the branch (`update-branch`) voids human
   approvals; carrying one over when the changed files are identical is designed, not built.
-- If reading the repository or the pull request fails, the gate posts nothing; an older status on that commit
-  stays.
+- If the gate cannot read the pull request on a manual run or the sweep before it knows the head, it posts
+  nothing (the run fails); for every event that names the commit it posts `failure` there.
+- Each evaluation of a passing pull request posts `pending` then `success` again (fail closed), two statuses
+  per evaluation; the sweep skips passes.
 - Not exercised: distinct author, reviewer and policy Apps (the sandbox uses the workflow token for all three),
-  a human approving a human's pull request (one human), an agent's tier 1 pull request, forks and drafts
-  (unit tests only), the merge queue.
+  a human approving a human's pull request, or one human dismissing another's request for changes (one human),
+  an agent's tier 1 pull request, forks and drafts (unit tests only), the merge queue, the sweep on a schedule.
 
 ## Tests
 
