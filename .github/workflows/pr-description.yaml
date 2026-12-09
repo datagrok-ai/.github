@@ -18,7 +18,8 @@ concurrency:
 jobs:
   check:
     name: PR description
-    if: ${{ !github.event.pull_request.draft && github.event.pull_request.user.type != 'Bot' }}
+    # Agents' pull requests are checked like anyone's; only Dependabot's are not.
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 2
     steps:
@@ -27,16 +28,32 @@ jobs:
         run: |
           # The body is untrusted text: read from the event file, matched against patterns, never printed.
           missing=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | perl -0pe 's/<!--.*?(-->|\z)//gs' | tr -d '\r' | awk '
-            /^\*\*(Issue|Summary|Changelog):\*\*[ \t]*[^ \t]/ { name = $0; sub(/:.*/, "", name); filled[substr(name, 3)] = 1 }
+            /!\[|<img|<video|user-attachments/ { media = 1 }
+            /^\*\*[^*:]+:\*\*/ {
+              name = $0; sub(/:\*\*.*/, "", name); name = substr(name, 3)
+              value = $0; sub(/^\*\*[^*:]+:\*\*[ \t]*/, "", value)
+              if (value != "" && !(name == "Issue" && tolower(value) ~ /^none[ .:]*$/)) filled[name] = 1
+            }
             /^\*\*[^*:]+\*\*/ { group = $0; sub(/^\*\*/, "", group); sub(/\*\*.*/, "", group) }
             /^[ \t]*$/ || /^#/ { group = "" }
-            /^[ \t]*[-*] \[[xX]\]/ { ticked[group]++ }
+            /^[ \t]*[-*] \[[xX]\]/ {
+              ticked[group]++
+              item = $0; sub(/^[ \t]*[-*] \[[xX]\][ \t]*/, "", item)
+              if (group == "Risk tier" && item ~ /^3/) tier3 = 1
+              if (group == "Tests" && item ~ /^None, because:[ \t]*$/) noreason = 1
+              if (group == "Touches" && item ~ /^UI/) ui = 1
+              if (group == "Author" && item ~ /^Human with/) withagent = 1
+            }
             END {
               n = split("Issue,Summary,Changelog", line, ",")
               for (i = 1; i <= n; i++) if (!filled[line[i]]) out = out ", " line[i]
               if (ticked["Risk tier"] != 1) out = out ", Risk tier (tick one)"
+              if (tier3 && !filled["Risk note"]) out = out ", Risk note (tier 3)"
               if (ticked["Tests"] != 1) out = out ", Tests (tick one)"
+              if (noreason) out = out ", Tests (the reason for none)"
+              if (ui && !media) out = out ", UI screenshot or video"
               if (ticked["Author"] != 1) out = out ", Author (tick one)"
+              if (withagent && !filled["Co-authored-by"]) out = out ", Co-authored-by"
               print substr(out, 3)
             }')
           if [[ -z $missing ]]; then
