@@ -7,7 +7,7 @@ const {matchesGlob} = require('path');
 
 const LINKS = new Set(['120000', '160000']); // symlink, submodule
 // Control and format characters, line separators, broken UTF-8.
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}�]/u;
+const UNSAFE = /[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}�]/u;
 const isUnsafePath = (p) => typeof p !== 'string' || UNSAFE.test(p) || p.split('/').some((s) => ['', '.', '..'].includes(s));
 // Node's glob lets `*` and `**` skip names that start with a dot: hide those dots on both sides (\x01 is unsafe in a path).
 const undot = (s) => s.replace(/(^|[/{,])\./g, '$1\x01');
