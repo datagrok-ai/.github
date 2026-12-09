@@ -1,0 +1,67 @@
+# Risk tier of a pull request, from the paths it changes and RISK.yaml of the base branch. Report only:
+# a job summary, one comment kept up to date, the decision as the `risk-tier` artifact and as outputs.
+# On a push it checks that RISK.yaml classifies every path of the repository, and fails if not.
+# Nothing of the pull request is checked out or run: its file list and description are read through the
+# API, RISK.yaml comes from the base branch and the resolver from this repository (risk/, see its README).
+# A repository turns it on with one job, on `pull_request_target` and on a push to its default branch:
+#   uses: datagrok-ai/.github/.github/workflows/risk-tier.yaml@main
+#   permissions: {contents: read, pull-requests: write}
+name: Risk tier
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch, tag or commit of datagrok-ai/.github to take the resolver from; the same as after the @ of `uses`
+        type: string
+        default: main
+    outputs:
+      tier:
+        description: Risk tier of the pull request, 0 to 3; 3 when it could not be computed
+        value: ${{ jobs.risk.outputs.tier }}
+      agent_merge_allowed:
+        description: true when an agent may merge the pull request without a human
+        value: ${{ jobs.risk.outputs.agent_merge_allowed }}
+      decision:
+        description: The decision as JSON, without the list of paths (the `risk-tier` artifact has it all)
+        value: ${{ jobs.risk.outputs.decision }}
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: risk-tier-${{ github.repository }}-${{ github.event.pull_request.number || github.sha }}
+
+jobs:
+  risk:
+    name: Risk tier
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      tier: ${{ steps.report.outputs.tier }}
+      agent_merge_allowed: ${{ steps.report.outputs.agent_merge_allowed }}
+      decision: ${{ steps.report.outputs.decision }}
+    steps:
+      - name: Get the resolver
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: datagrok-ai/.github
+          ref: ${{ inputs.ref || 'main' }}
+          persist-credentials: false
+      - name: Report
+        id: report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node risk/pr.js
+      - name: Keep the decision
+        if: ${{ github.event.pull_request && hashFiles('risk-tier.json') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: risk-tier
+          path: risk-tier.json
+          retention-days: 30

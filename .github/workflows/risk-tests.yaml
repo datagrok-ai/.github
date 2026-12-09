@@ -1,0 +1,26 @@
+# Unit tests of the risk tier resolver (risk/), and its coverage check on this repository's own RISK.yaml.
+name: Risk tier resolver
+on:
+  pull_request:
+    paths: ['risk/**', 'RISK.yaml', '.github/workflows/risk-tests.yaml']
+  push:
+    branches: [main]
+    paths: ['risk/**', 'RISK.yaml', '.github/workflows/risk-tests.yaml']
+
+permissions: {}
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: node --version && node --test risk/resolve.test.js
+      - name: Every path of this repository is classified
+        run: git ls-files -z | node risk/resolve.js --coverage -z
