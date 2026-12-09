@@ -231,8 +231,16 @@ tier 3.
 A pull request from a fork, and one from Dependabot, gets a read-only token on `pull_request`: the
 comment is skipped, the summary and the artifact stay.
 
+The callers in core, public and private still run on `pull_request`: `pull_request_target` is the
+target, but no run has verified it yet (it needs the caller on a default branch). Whether public
+repositories of the organization allow `pull_request_target` is an open point.
+
 ### Before anything merges by this report
 
+- Merge this repository first. Until the workflow is on `main`, a caller with `@main` fails with "workflow
+  file issue" and reports nothing.
+- Then switch the callers to `pull_request_target` and verify it with one real run per repository: a
+  pull request that edits the caller and `RISK.yaml` must be judged by the base copies of both.
 - Pin it. `@main` follows whatever is on `main` of this repository. After this workflow is merged, either
   set the `uses:` of every caller and its `ref` input to the merged commit SHA (with the version in a
   comment), or protect `main` here with required review. Until then, whoever can push to `main` here
