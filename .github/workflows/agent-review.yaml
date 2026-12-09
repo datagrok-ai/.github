@@ -1,6 +1,7 @@
 # A second Claude review of a tier 0-1 pull request after the Claude workflow; the reviewer App approves when it finds nothing.
 # Runs on workflow_run from the default branch, trusts nothing the triggering run made and never checks out the pull request.
-# Setup: App datagrok-reviewer (Pull requests: write, Contents: read); environment agent-review, default branch only,
+# Setup: App datagrok-reviewer (Pull requests: write; Contents: write, as GitHub counts only approvals with write access; the token
+# minted here has pull requests only); environment agent-review, default branch only,
 # with secret AGENT_REVIEW_APP_KEY and variable AGENT_REVIEW_APP_ID; .github/** stays tier 2-3 in RISK.yaml.
 # Caller, .github/workflows/agent-review.yaml of a repository; MAIN_SHA, a commit of this repository's main, moves by PR:
 #   name: Agent review
@@ -10,7 +11,7 @@
 #     review:
 #       uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@MAIN_SHA
 #       with: {ref: MAIN_SHA}
-#       secrets: {CLAUDE_CODE_OAUTH_TOKEN: '${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}'}
+#       secrets: inherit # without it the environment's App key does not reach this workflow
 #       permissions: {contents: read, pull-requests: read}
 name: Agent review
 on:
