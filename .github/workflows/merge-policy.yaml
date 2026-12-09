@@ -1,0 +1,127 @@
+# merge-policy: decides whether a pull request may merge under the risk tier of its paths, and posts the answer as a
+# commit status on its head commit. Rules, decision format, callers and activation: merge-policy/gate/README.md
+# Nothing of the pull request is checked out or run: its state is read through the API, RISK.yaml and
+# .github/merge-policy.json come from the base branch, the code from this repository.
+# The caller must run from the default branch: `pull_request_target`, `workflow_run` or `workflow_dispatch`.
+# Never call it on `pull_request` or `pull_request_review`: there the pull request supplies the workflow.
+#   job `gate`  : mode report (default) posts `merge-policy (report)`, always green, with the workflow token.
+#                 mode enforce posts `merge-policy` with the token of the merge-policy App: variable
+#                 MERGE_POLICY_APP_ID, secret MERGE_POLICY_APP_KEY in the environment named by `environment`.
+#   job `audit` : with `audit: true`, records merged pull requests instead: agents' merges and merges without a pass.
+name: Merge policy
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: report or enforce
+        type: string
+        default: report
+      audit:
+        description: Record merged pull requests instead of evaluating open ones
+        type: boolean
+        default: false
+      pr:
+        description: Pull request number, for a manual run
+        type: string
+        default: ''
+      environment:
+        description: Environment of the calling repository that holds MERGE_POLICY_APP_KEY; limit it to the default branch
+        type: string
+        default: merge-policy
+      stand_in:
+        description: Sandboxes only. Let the workflow token post the enforcing status when there is no App
+        type: boolean
+        default: false
+      ref:
+        description: Branch, tag or commit of datagrok-ai/.github to take the gate from; the same as after the @ of `uses`
+        type: string
+        default: main
+
+permissions: {}
+
+jobs:
+  gate:
+    name: merge-policy
+    if: ${{ !inputs.audit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ inputs.mode == 'enforce' && !inputs.stand_in && inputs.environment || '' }}
+    permissions:
+      contents: read        # RISK.yaml and the policy file of the base branch
+      pull-requests: read   # the pull request, its files, commits and reviews
+      checks: read
+      statuses: write       # the result
+    steps:
+      - name: Get the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: datagrok-ai/.github
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Token of the merge-policy App
+        id: app
+        if: ${{ inputs.mode == 'enforce' && !inputs.stand_in }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.MERGE_POLICY_APP_ID }}
+          private-key: ${{ secrets.MERGE_POLICY_APP_KEY }}
+      - name: Decide
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          MERGE_POLICY_APP_TOKEN: ${{ steps.app.outputs.token != '' }}
+          MERGE_POLICY_STAND_IN: ${{ inputs.stand_in }}
+          MERGE_POLICY_MODE: ${{ inputs.mode }}
+          MERGE_POLICY_PR: ${{ inputs.pr }}
+          # The kill switch of merges by agents: a repository or organization variable, off unless it says `on`.
+          MERGE_POLICY_AGENT_MERGE: ${{ vars.MERGE_POLICY_AGENT_MERGE }}
+        run: node --version && node merge-policy/gate/gate.js
+      - name: Keep the decision
+        if: ${{ always() && hashFiles('merge-policy-*.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merge-policy
+          path: merge-policy-*.json
+          retention-days: 90
+
+  audit:
+    name: merge-audit
+    if: ${{ inputs.audit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ inputs.mode == 'enforce' && !inputs.stand_in && inputs.environment || '' }}
+    permissions:
+      contents: read
+      pull-requests: write  # the audit record, a comment on the merged pull request
+      issues: write         # the line in the audit issue
+      checks: read
+      statuses: read
+    steps:
+      - name: Get the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: datagrok-ai/.github
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Token of the merge-policy App
+        id: app
+        if: ${{ inputs.mode == 'enforce' && !inputs.stand_in }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.MERGE_POLICY_APP_ID }}
+          private-key: ${{ secrets.MERGE_POLICY_APP_KEY }}
+      - name: Audit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          MERGE_POLICY_APP_TOKEN: ${{ steps.app.outputs.token != '' }}
+          MERGE_POLICY_STAND_IN: ${{ inputs.stand_in }}
+          MERGE_POLICY_MODE: ${{ inputs.mode }}
+          MERGE_POLICY_PR: ${{ inputs.pr }}
+          MERGE_POLICY_AGENT_MERGE: ${{ vars.MERGE_POLICY_AGENT_MERGE }}
+        run: node --version && node merge-policy/gate/audit.js
+      - name: Keep the records
+        if: ${{ always() && hashFiles('merge-audit-*.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merge-audit
+          path: merge-audit-*.json
+          retention-days: 90
