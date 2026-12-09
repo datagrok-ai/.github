@@ -19,6 +19,7 @@ When core#2174 lands (its `paths-ignore` removed), add to `core.json`:
 `{"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": false, "required_status_checks": [{"context": "PR checks", "integration_id": 15368}]}}`.
 `public` and `private` get a required check once their `workspace.yaml` runs on every pull request (a `paths` filter never reports).
 
+A member of the emergency team bypasses on any merge through the API, `gh pr merge` without `--admin` included (sandbox): keep it small.
 Audit of bypasses: rule insights, or `gh api "repos/datagrok-ai/<repo>/rulesets/rule-suites?rule_suite_result=bypass&time_period=month"`.
 Any App with pull request write access counts as an approver (`claude`, `chatgpt-codex-connector`, ...): remove that access
 or accept it.
