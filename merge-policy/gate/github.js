@@ -19,7 +19,7 @@ function client(repo, token) {
   if (!token)
     throw new Error('no token');
   async function gh(url, options = {}) {
-    const response = await fetch(url.startsWith('https://') ? url : `${api}/repos/${repo}/${url}`, {
+    const response = await fetch(url.startsWith("https://") ? url : `${api}/repos/${repo}${url ? "/" : ""}${url}`, {
       method: options.method || 'GET',
       headers: {
         'authorization': `Bearer ${token}`,

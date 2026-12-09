@@ -11,7 +11,7 @@ on:
         type: string
         default: report
       pr:
-        description: One merged pull request to record; empty: those merged in the last days
+        description: One merged pull request to record. Empty means those merged in the last days
         type: string
         default: ''
       environment:
