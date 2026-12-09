@@ -106,7 +106,7 @@ async function audit(c, number, mode, poster, killSwitch, comments) {
   const found = findings(input, decision, policyStatus, agentStatus, poster);
   const reason = overrideReason(comments);
   if (found.some((f) => f.startsWith('override')) && !reason)
-    found.push('no `override:` comment gives the reason');
+    found.push('no comment starting with "override:" gives the reason');
   const p = input.pull_request;
   return {
     schema: 1, repository: c.repo, pull_request: number, title: p.title, author: p.author, merged_by: p.merged_by,
