@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {resolve, coverage, loadTiers, isUnsafePath} = require('./resolve.js');
-const {changesOf} = require('./pr.js');
+const {changesOf, render} = require('./pr.js');
 
 const tiers = loadTiers();
 const risk = (rules) => JSON.stringify({version: 1, rules});
@@ -77,6 +77,18 @@ test('a changed symlink or submodule is tier 3, on either side', () => {
   assert.deepEqual([...verdict(twice), twice.paths.length], ['fallback', ['link-changed'], 3, false, 1]);
   const reversed = decide([{path: 'docs/a.md', mode: '120000'}, {path: 'docs/a.md', mode: '100644'}]);
   assert.equal(reversed.paths[0].fallback, 'link-changed');
+});
+
+test('comment text: paths, owners and the base cannot mention, link or inject', () => {
+  const d = decide(['docs/`@x` [a](http://e) <img src=x>|.md', 'js-api/a.ts']);
+  d.pull_request = {base_ref: 'mas`ter\n@x', default_branch: 'master', risk_sha: 'abcdef1234', head_sha: 'f00ba4f00ba4', number: 1};
+  const text = render(d);
+  assert.ok(text.includes('`docs/?@x? [a](http://e) ?img src=x??.md`'));
+  assert.ok(text.includes('`@api`') && text.includes('`mas?ter?@x`'));
+  assert.ok(!text.includes('<img'));
+  // Outside code spans, only the fixed marker, <sub> and README link use @, [ or <.
+  const bare = text.replace(/`[^`\n]*`/g, '').replace(/^<!--.*-->$|<\/?sub>|\[How it works\]\(https:[^)]*\)/gm, '');
+  assert.ok(!/[@[<]/.test(bare), bare);
 });
 
 test('no changes, or a non-default base: no merge by an agent', () => {
