@@ -1,65 +1,92 @@
 #!/usr/bin/env bash
-# Serial merge queue for a repository without the native one.
-# The queue is the open pull requests with auto-merge enabled, oldest first. GitHub itself merges, under the
-# branch rules; this script only brings the first pull request up to date, lets CI run on it and removes
-# the ones that cannot merge. Needs GH_TOKEN, GH_REPO.
+# One step of a serial merge queue for a repository without the native one. It never polls and never waits:
+# a run reads the queue once, changes at most one pull request, and exits. GitHub's auto-merge does the merging.
+# The queue: open pull requests against the default branch with auto-merge enabled, approved, not draft, from
+# this repository; first enabled, first served.
+#   merge-queue.sh                    act on $GH_REPO with $GH_TOKEN
+#   merge-queue.sh --record           print the state the decision is taken from, as JSON
+#   merge-queue.sh --dry-run [file]   print the decision for $GH_REPO or for a recorded state; change nothing
+# Decision lines are action|number|head|detail: every `eject`, then the first of `update`, `wait`, `merge`.
 set -euo pipefail
-BASE=${BASE:-master}
-TIMEOUT=${TIMEOUT:-1800}
+shopt -s inherit_errexit 2>/dev/null || true  # bash 4.4+; the code below does not depend on it
+GH=${GH:-gh}
+fail() { echo "::error::$*" >&2; exit 1; }
+g() { "$GH" "$@" || { sleep "${RETRY_SLEEP:-5}"; "$GH" "$@"; }; }  # every call is tried twice
 
-eject() {
-  gh pr merge "$1" --disable-auto
-  gh pr comment "$1" --body "Removed from the merge queue: $2. Enable auto-merge again to re-queue."
-  echo "::warning::#$1 removed: $2"
+# shellcheck disable=SC2016  # jq programs
+QUEUE='[.[] | select(.baseRefName == $base and .autoMergeRequest != null and .reviewDecision == "APPROVED"
+  and (.isDraft or .isCrossRepository | not))] | sort_by(.autoMergeRequest.enabledAt, .number)'
+# shellcheck disable=SC2016
+PLAN='.base as $base | .prs | '"$QUEUE"' | .[] | (.checks // []) as $c
+  | ([$c[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(", ")) as $bad
+  | (if .mergeable == "CONFLICTING" then ["eject", "it conflicts with \($base)"]
+     elif $bad != "" then ["eject", "a required check failed: \($bad)"]
+     elif .behind > 0 then ["update", "-"]
+     elif ($c | length) == 0 or any($c[]; .bucket == "pending") then ["wait", "-"]
+     else ["merge", (.autoMergeRequest.mergeMethod | ascii_downcase)] end) as $a
+  | [$a[0], .number, .headRefOid, $a[1]] | join("|")'
+
+# Sets STATE. Everything is read before anything is written: a failure here leaves the repository as it was.
+# Not to be called as $(state): bash switches `set -e` off inside a command substitution.
+state() {
+  local base prs n sha behind checks extra='{}'
+  base=$(g api "repos/$GH_REPO" --jq .default_branch)
+  prs=$(g pr list --base "$base" --state open -L 1000 \
+    --json number,isDraft,isCrossRepository,reviewDecision,autoMergeRequest,mergeable,headRefOid,baseRefName)
+  while read -r n sha; do
+    behind=$(g api "repos/$GH_REPO/compare/$base...$sha" --jq .behind_by)
+    checks=$("$GH" pr checks "$n" --required --json name,bucket 2>&1) ||
+      checks=$(sleep "${RETRY_SLEEP:-5}"; "$GH" pr checks "$n" --required --json name,bucket 2>&1) || case $checks in
+      *'checks reported on the'*) checks='[]' ;;
+      *) fail "#$n: cannot read the required checks: $checks" ;;
+    esac
+    extra=$(jq -c --arg n "$n" --argjson b "$behind" --argjson c "$checks" '.[$n] = {behind: $b, checks: $c}' <<<"$extra")
+  done < <(jq -r --arg base "$base" "$QUEUE"' | .[] | "\(.number) \(.headRefOid)"' <<<"$prs")
+  STATE=$(jq -n --arg base "$base" --argjson prs "$prs" --argjson x "$extra" '{base: $base, prs: [$prs[] | . + ($x["\(.number)"] // {})]}')
 }
 
-while :; do
-  pr=$(gh pr list --base "$BASE" --json number,isDraft,isCrossRepository,reviewDecision,autoMergeRequest --jq '
-    [.[] | select(.autoMergeRequest != null and (.isDraft or .isCrossRepository | not)
-      and (.reviewDecision == "APPROVED" or .reviewDecision == ""))]
-    | sort_by(.autoMergeRequest.enabledAt) | .[0].number // empty')
-  [ -n "$pr" ] || { echo "Queue is empty"; exit 0; }
-  read -r head branch mergeable < <(gh pr view "$pr" --json headRefOid,headRefName,mergeable \
-    --jq '"\(.headRefOid) \(.headRefName) \(.mergeable)"')
-  echo "#$pr at $head"
-  if [ "$mergeable" = CONFLICTING ]; then eject "$pr" "it conflicts with $BASE"; continue; fi
+# One comment for a head commit, then out of the queue. Run again after a failure, it does not comment twice.
+eject() {
+  local n=$1 mark="<!-- merge-queue $2 -->" body
+  body="Removed from the merge queue: $3. Fix it and enable auto-merge again. $mark"
+  said() {
+    local c
+    c=$(g pr view "$n" --json comments --jq "any(.comments[]; .body | contains(\"$mark\"))") || fail "#$n: cannot read its comments"
+    [ "$c" = true ]
+  }
+  said || "$GH" pr comment "$n" --body "$body" >/dev/null || { sleep "${RETRY_SLEEP:-5}"; said || "$GH" pr comment "$n" --body "$body" >/dev/null; }
+  g pr merge "$n" --disable-auto >/dev/null
+  echo "::warning::#$n removed from the queue: $3"
+}
 
-  if [ "$(gh api "repos/$GH_REPO/compare/$BASE...$head" --jq .behind_by)" -gt 0 ]; then
-    if ! gh api -X PUT "repos/$GH_REPO/pulls/$pr/update-branch" -f expected_head_sha="$head" --silent; then
-      eject "$pr" "it could not be updated from $BASE"; continue
-    fi
-    new=$head
-    for _ in $(seq 30); do
-      sleep 2
-      new=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
-      [ "$new" = "$head" ] || break
-    done
-    if [ "$new" = "$head" ]; then eject "$pr" "the update from $BASE did not complete"; continue; fi
-    head=$new
-    echo "#$pr updated to $head"
-    # Runs started by a bot's push wait for approval. The pull request's own commits already ran CI and the
-    # rest is the base branch, so approve them.
-    runs=
-    for _ in $(seq 15); do
-      sleep 4
-      runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$head&event=pull_request" \
-        --jq '.workflow_runs[] | select(.conclusion == "action_required") | .id')
-      [ -z "$runs" ] || break
-    done
-    for run in $runs; do gh api -X POST "repos/$GH_REPO/actions/runs/$run/approve" --silent; done
-  fi
+run() {
+  local act n sha why out now
+  while IFS='|' read -r -u 3 act n sha why; do
+    case $act in
+      eject) eject "$n" "$sha" "$why" ;;
+      update)
+        if out=$(g api -X PUT "repos/$GH_REPO/pulls/$n/update-branch" -f expected_head_sha="$sha" 2>&1); then
+          echo "#$n updated from the base branch: its checks run on the result and GitHub merges it"; return
+        fi
+        case $out in
+          *onflict*) eject "$n" "$sha" "it conflicts with the base branch" ;;
+          *) fail "#$n: the update from the base branch failed: $out" ;;
+        esac ;;
+      wait) echo "#$n is up to date and its required checks are running"; return ;;
+      merge) # Up to date, approved and green, and still open: auto-merge did not fire. Merge under the same rules.
+        if out=$(g pr merge "$n" "--$why" --match-head-commit "$sha" 2>&1); then echo "#$n merged"; return; fi
+        now=$(g pr view "$n" --json state --jq .state)
+        [ "$now" != MERGED ] || { echo "#$n merged"; return; }
+        eject "$n" "$sha" "it is approved, green and up to date, and GitHub refuses to merge it: ${out%%$'\n'*}" ;;
+    esac
+  done 3<<<"$1"
+  echo "No pull request to update or merge"
+}
 
-  reason="it did not merge within ${TIMEOUT}s (required checks still running or another requirement unmet)"
-  deadline=$((SECONDS + TIMEOUT))
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    sleep 10
-    now=$(gh pr view "$pr" --json state,headRefOid,autoMergeRequest \
-      --jq '"\(.state) \(.headRefOid) \(.autoMergeRequest != null)"')
-    # Merged, closed, taken out of the queue or pushed to: look at the queue again.
-    if [ "$now" != "OPEN $head true" ]; then echo "#$pr is now: $now"; reason=; break; fi
-    failed=$(gh pr checks "$pr" --required --json name,bucket \
-      --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(", ")' 2>/dev/null || true)
-    if [ -n "$failed" ]; then reason="required check failed on $BASE + this pull request: $failed"; break; fi
-  done
-  [ -z "$reason" ] || eject "$pr" "$reason"
-done
+case ${1:-} in
+  --record) state; echo "$STATE" ;;
+  --dry-run) if [ -n "${2:-}" ]; then STATE=$(cat "$2"); else state; fi
+    jq -r "$PLAN" <<<"$STATE" | awk -F'|' '{ print } $1 != "eject" { exit }' ;;
+  '') state; p=$(jq -r "$PLAN" <<<"$STATE"); run "$p" ;;
+  *) fail "unknown argument $1" ;;
+esac
