@@ -48,14 +48,13 @@ function judge(verdict, input, decision, policy, self, runHeadSha) {
     why.push('this job is not the reviewer App of the policy');
   // The tier comes from the gate's own reading of the changed paths, never from the review.
   if (decision.risk.status !== 'ok' || decision.required_review === 'human')
-    why.push(`tier ${decision.risk.tier} is reviewed by a human: the agent only comments`);
+    why.push(`this pull request needs a human approval (risk tier ${decision.risk.tier}): the agent only comments`);
   const stops = decision.reasons.filter((r) => !EXPECTED.includes(r.code)).map((r) => r.code);
   if (stops.length)
     why.push(`the gate reports ${[...new Set(stops)].join(', ')}`);
   if (pr.head_repository !== input.repository)
     why.push('the pull request comes from a fork');
-  if (decision.reviews.some((v) => v.kind === 'reviewer_app' && v.why === 'wrote the pull request') ||
-      isApp(pr.author, policy.reviewer_app) ||
+  if (isApp(pr.author, policy.reviewer_app) ||
       input.commits.items.some((x) => isApp(x.author, policy.reviewer_app) || isApp(x.committer, policy.reviewer_app)))
     why.push('the reviewer App wrote this pull request');
   if (verdict.verdict === 'approve') {
@@ -111,6 +110,8 @@ async function main() {
   if (list.length !== 1)
     return say(`The review run belongs to ${list.length} pull requests: nothing submitted`);
   const {number, expected} = list[0];
+  if (env.GITHUB_OUTPUT)
+    fs.appendFileSync(env.GITHUB_OUTPUT, `pr=${number}\n`);
   const input = await collect(c, number, {mode: 'enforce', killSwitch: env.MERGE_POLICY_AGENT_MERGE === 'on', expectedHeadSha: expected});
   const decision = decide(input);
   let policy;
@@ -130,6 +131,8 @@ async function main() {
     return say(`#${number}: already reviewed at ${input.pull_request.head_sha.slice(0, 7)}: ${mine.state}`);
   await c.gh(`pulls/${number}/reviews`, {method: 'POST',
     body: {commit_id: input.pull_request.head_sha, event: result.event, body: body(verdict, decision)}});
+  if (env.GITHUB_OUTPUT)
+    fs.appendFileSync(env.GITHUB_OUTPUT, `submitted=${result.event}\n`);
   say(`#${number}: ${result.event} submitted for ${input.pull_request.head_sha.slice(0, 7)}, risk tier ${decision.risk.tier}`);
 }
 

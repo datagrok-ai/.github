@@ -41,7 +41,7 @@ function input(o = {}) {
     pull_request: {number: 7, state: o.state || 'open', draft: o.draft === true, author, body: o.body === undefined ? NOTE : o.body,
       base_ref: o.base || 'master', base_repository: 'o/r', head_sha: HEAD, head_repository: o.head_repo || 'o/r'},
     risk: o.risk !== undefined ? o.risk : {status: 'ok', tier, reasons: [], owners: ['@alice'], ...TIERS[tier]},
-    files: {complete: o.files_complete !== false, items: []},
+    files: {complete: o.files_complete !== false, items: o.files || []},
     commits: {complete: o.commits_complete !== false, items: o.commits || [commit(author)]},
     reviews: {complete: o.reviews_complete !== false, items: o.reviews || []},
     permissions: {alice: 'admin', bob: 'write', carol: 'read', ...(o.permissions || {})},
@@ -305,4 +305,27 @@ test('same input, same decision; descriptions fit a commit status', () => {
   reviewId = 0;
   assert.deepStrictEqual(decide(make()), a);
   assert.ok(a.statuses.every((s) => s.description.length <= 140));
+});
+
+test('a changed path with a control character or a line separator is tier 3 and blocked', () => {
+  for (const path of ['docs/a\u2028.md', 'docs/a\u2029b', 'docs/a\nb', 'docs/a\rb', 'docs/\u0000', 'docs/a\u0085b', 'docs/a\tb']) {
+    for (const files of [[{path, previous_path: null}], [{path: 'docs/ok.md', previous_path: path}]]) {
+      const d = decide(input({files, author: AGENT, reviews: [review(HUMAN)]}));
+      assert.ok(codes(d).includes('unsafe-path'), JSON.stringify(path));
+      assert.strictEqual(d.risk.tier, 3);
+      assert.strictEqual(d.state, 'failure');
+      assert.strictEqual(d.agent_merge_eligible, false);
+    }
+  }
+  assert.strictEqual(decide(input({files: [{path: 'docs/\u00e9 \u4e2d.md', previous_path: null}], reviews: [review(HUMAN2)]})).mergeable_by_policy, true);
+});
+
+test('a risk decision with a reason, or with the agent merge taken away by a rule, is honoured', () => {
+  let d = decide(input({risk: {status: 'ok', tier: 0, reasons: ['something-new'], ...TIERS[0]}, reviews: [review(HUMAN2)]}));
+  assert.strictEqual(d.state, 'failure');
+  d = decide(input({risk: {status: 'ok', tier: 0, reasons: [], ...TIERS[0], agent_merge_allowed: false}, author: AGENT, reviews: [review(REVIEWER)]}));
+  assert.strictEqual(d.agent_merge_eligible, false);
+  assert.strictEqual(d.mergeable_by_policy, false);
+  d = decide(input({risk: {status: 'ok', tier: 0, reasons: [], ...TIERS[0], agent_merge_allowed: 'yes'}, author: AGENT, reviews: [review(HUMAN)]}));
+  assert.strictEqual(d.agent_merge_eligible, false);
 });

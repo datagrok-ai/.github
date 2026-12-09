@@ -206,10 +206,16 @@ function decide(input) {
       block('incomplete', `the list of ${name} is not complete`);
   }
 
+  // Not left to the resolver: a path with a control character or a line separator can slip past a path rule.
+  const unsafe = ((input.files && input.files.items) || []).flatMap((f) => [f.path, f.previous_path])
+    .filter((p) => typeof p === 'string' && /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(p));
+  if (unsafe.length)
+    block('unsafe-path', `${unsafe.length} changed paths have control characters`);
   // Risk: the resolver's decision for the changed paths, judged by RISK.yaml of the base branch. Anything but a clean
   // answer is the top tier and never mergeable by policy.
   const r = isObject(input.risk) ? input.risk : null;
-  const riskOk = !!r && r.status === 'ok' && [0, 1, 2, 3].includes(r.tier) &&
+  const riskOk = !!r && r.status === 'ok' && Array.isArray(r.reasons) && r.reasons.length === 0 && !unsafe.length &&
+    [0, 1, 2, 3].includes(r.tier) &&
     ['agent', 'human_or_agent', 'human'].includes(r.required_review) && typeof r.risk_note_required === 'boolean';
   if (!riskOk)
     block('risk-fallback', r && Array.isArray(r.reasons) && r.reasons.length ? r.reasons.join(', ') : 'no risk decision');

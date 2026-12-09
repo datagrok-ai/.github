@@ -8,6 +8,7 @@
 "rules": [
   {"path": "*",                                              "tier": 3, "owner": "@Aleksashka11"},
   {"path": "risk/**",                                        "tier": 3, "owner": "@Aleksashka11"},
+  {"path": "merge-policy/**",                                "tier": 3, "owner": "@Aleksashka11"},
   {"path": ".github/**",                                     "tier": 3, "owner": "@Aleksashka11"},
   {"path": "README.md",                                      "tier": 0},
   {"path": "profile/**",                                     "tier": 0, "owner": "@Aleksashka11"}

@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const {decide, parsePolicy} = require('./decide.js');
 const {parseVerdict, judge, body, plain} = require('./verdict.js');
-const {findings, comment} = require('./audit.js');
+const {findings, comment, overrideReason, trail} = require('./audit.js');
 
 const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -139,4 +139,41 @@ test('audit comment: the record cannot break out of its code block', () => {
   assert.strictEqual(text.split('```').length, 3);
   assert.ok(text.startsWith('<!-- merge-audit -->'));
   assert.deepStrictEqual(JSON.parse(text.split('```json\n')[1].split('\n```')[0]).title, record.title);
+});
+
+test('audit: the reason of an override is a comment by a person', () => {
+  const by = (user, body) => ({user, body, created_at: 't'});
+  assert.strictEqual(overrideReason([by(AGENT, 'override: me'), by(HUMAN, 'looks fine'), by(null, 'override: x')]), null);
+  assert.deepStrictEqual(overrideReason([by(HUMAN, ' Override: release blocker, checked on a stand')]),
+    {by: 'alice', at: 't', text: 'release blocker, checked on a stand'});
+});
+
+test('audit trail: direct pushes, bypasses, ruleset changes; an unreadable source is said so', async () => {
+  const now = Date.now();
+  const at = new Date(now).toISOString();
+  const answers = {
+    'commits?': [{sha: 'a'.repeat(40), author: HUMAN, commit: {committer: {date: at}}}, {sha: 'b'.repeat(40), author: null, commit: {committer: {date: at}}}],
+    [`commits/${'a'.repeat(40)}/pulls`]: [{merged_at: at, merge_commit_sha: 'a'.repeat(40)}],
+    [`commits/${'b'.repeat(40)}/pulls`]: [{merged_at: at, merge_commit_sha: 'c'.repeat(40)}],
+    'rulesets/rule-suites?': [{id: 5, actor_name: 'alice', ref: 'refs/heads/master', pushed_at: at, after_sha: 'd'.repeat(40)}],
+    'rulesets/rule-suites/5': {rule_evaluations: [{rule_type: 'pull_request', result: 'fail'}, {rule_type: 'deletion', result: 'pass'}]},
+    'rulesets?': [{id: 9, name: 'master: merge policy'}],
+    'rulesets/9/history?': [{version_id: 3, updated_at: at, actor: {id: 1}}, {version_id: 2, updated_at: '2020-01-01T00:00:00Z', actor: {id: 1}}],
+    'rulesets/9/history/3': {state: {enforcement: 'disabled'}},
+  };
+  const gh = async (url) => {
+    const key = Object.keys(answers).find((k) => k.endsWith('?') ? url.startsWith(k) : url.split('?')[0] === k);
+    if (!key)
+      throw new Error(`HTTP 403 ${url}`);
+    return answers[key];
+  };
+  const c = {gh, pages: async (url) => ({complete: true, items: await gh(url)})};
+  const lines = (await trail(c, 'master', now - 1000)).map((x) => `${x.key} | ${x.text}`);
+  assert.strictEqual(lines.length, 3, lines.join('\n'));
+  assert.ok(lines[0].startsWith(`commit:${'b'.repeat(40)} | direct push: bbbbbbb reached master without a pull request, author unknown`));
+  assert.ok(lines[1].startsWith('suite:5 | rule bypass: alice on refs/heads/master') && lines[1].endsWith('rules not met: pull_request'));
+  assert.ok(lines[2].startsWith('ruleset:9:3 | ruleset changed: "master: merge policy" by account 1') && lines[2].endsWith('enforcement disabled'));
+  delete answers['rulesets?'];
+  const unreadable = await trail(c, 'master', now - 1000);
+  assert.ok(unreadable.some((x) => x.key.startsWith('unreadable:ruleset history:') && x.text.includes('HTTP 403')));
 });

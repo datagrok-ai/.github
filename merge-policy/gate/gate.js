@@ -22,6 +22,13 @@ async function targets(c, name, event, manual) {
   }
   if (event.pull_request)
     return [{number: event.pull_request.number, expected: event.pull_request.head.sha}];
+  // RISK.yaml or the policy file changed on the default branch: every open pull request is decided again.
+  if (name === 'push') {
+    const open = await c.pages(`pulls?state=open&base=${encodeURIComponent(event.repository.default_branch)}`);
+    if (!open.complete)
+      throw new Error('too many open pull requests');
+    return open.items.map((p) => ({number: p.number, expected: null}));
+  }
   const run = event.workflow_run;
   if (!run || !/^[0-9a-f]{40}$/.test(String(run.head_sha)))
     return [];

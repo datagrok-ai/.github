@@ -1,0 +1,24 @@
+# Unit tests of the merge-policy gate (merge-policy/gate/).
+name: Merge policy gate
+on:
+  pull_request:
+    paths: ['merge-policy/gate/**', 'risk/**', '.github/workflows/merge-policy-tests.yaml']
+  push:
+    branches: [main]
+    paths: ['merge-policy/gate/**', 'risk/**', '.github/workflows/merge-policy-tests.yaml']
+
+permissions: {}
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: node --version && node --test merge-policy/gate/*.test.js

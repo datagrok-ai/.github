@@ -24,6 +24,13 @@ on:
         description: Branch, tag or commit of datagrok-ai/.github to take the code from; the same as after the @ of `uses`
         type: string
         default: main
+    outputs:
+      pr:
+        description: The pull request the review run belongs to
+        value: ${{ jobs.submit.outputs.pr }}
+      submitted:
+        description: APPROVE or REQUEST_CHANGES when a review was submitted, empty otherwise
+        value: ${{ jobs.submit.outputs.submitted }}
 
 permissions: {}
 
@@ -39,6 +46,9 @@ jobs:
       checks: read
       statuses: read
       actions: read         # the verdict artifact of the review run
+    outputs:
+      pr: ${{ steps.judge.outputs.pr }}
+      submitted: ${{ steps.judge.outputs.submitted }}
     steps:
       - name: Get the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,6 +72,7 @@ jobs:
           app-id: ${{ vars.AGENT_REVIEW_APP_ID }}
           private-key: ${{ secrets.AGENT_REVIEW_APP_KEY }}
       - name: Judge and submit
+        id: judge
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           AGENT_REVIEW_APP_TOKEN: ${{ steps.app.outputs.token != '' }}

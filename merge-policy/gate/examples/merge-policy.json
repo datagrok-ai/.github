@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "status_app": {"login": "<merge-policy app slug>[bot]", "id": 0},
+  "reviewer_app": {"login": "<reviewer app slug>[bot]", "id": 0},
+  "agent_authors": [
+    {"login": "datagrokci[bot]", "id": 317022721, "commit_emails": ["dg-fix-reports@noreply.datagrok.ai", "claude@datagrok.ai"]}
+  ],
+  "checks": [],
+  "agent_prs_without_human": "eligible_only",
+  "agent_approval": {"max_changed_files": 20, "max_changed_lines": 400},
+  "audit_issue": null
+}

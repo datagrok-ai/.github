@@ -1,0 +1,16 @@
+# .github/workflows/merge-policy-ping.yaml. It does nothing, on purpose: these events run the pull request's copy
+# of the file, so nothing is decided here. Its completion starts `Merge policy` from the default branch.
+# `public` has no `pull_request_target`: there, add
+#   pull_request: {types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft, closed]}
+# and drop `pull_request_target` from merge-policy.yaml.
+name: Merge policy ping
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: 'true'
