@@ -1,6 +1,0 @@
-{
-  "0": {"name": "docs, tests, help, release notes", "review": "agent", "risk_note": false, "agent_implement": true, "agent_merge": true, "merge": "an agent or a human, after a review by a second agent or a human"},
-  "1": {"name": "plugins, non-core packages", "review": "human_or_agent", "risk_note": false, "agent_implement": true, "agent_merge": false, "merge": "a human, after a review by a human or a second agent"},
-  "2": {"name": "JS API, grid, viewers, core client and server", "review": "human", "risk_note": false, "agent_implement": true, "agent_merge": false, "merge": "a human, after a review by a human"},
-  "3": {"name": "security, auth, migrations, infra", "review": "human", "risk_note": true, "agent_implement": true, "agent_merge": false, "merge": "a human, after a review by a human, with a risk note"}
-}

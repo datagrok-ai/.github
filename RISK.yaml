@@ -1,13 +1,5 @@
-# Risk tier and owner of every path; the last matching rule wins.
-# Format and tiers: https://github.com/datagrok-ai/.github/blob/main/risk/README.md
-{
-"version": 1,
-"rules": [
-  {"path": "*",                                              "tier": 3, "owner": "@Aleksashka11"},
-  {"path": "risk/**",                                        "tier": 3, "owner": "@Aleksashka11"},
-  {"path": "merge-policy/**",                                "tier": 3, "owner": "@Aleksashka11"},
-  {"path": ".github/**",                                     "tier": 3, "owner": "@Aleksashka11"},
-  {"path": "README.md",                                      "tier": 0},
-  {"path": "profile/**",                                     "tier": 0, "owner": "@Aleksashka11"}
-]
-}
+# Risk tier of every path: "glob": tier, the last match wins, an unmatched path is tier 3. See risk/README.md.
+"*": 3
+"{risk,merge-policy,.github}/**": 3
+"README.md": 0
+"profile/**": 0

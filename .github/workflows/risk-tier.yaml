@@ -1,4 +1,4 @@
-# Risk tier report (risk/README.md). Safe for pull_request_target: never check out the PR or put its text in `run:`.
+# Risk tier of a pull request (risk/README.md). Safe for pull_request_target: never checks out or runs the pull request.
 name: Risk tier
 on:
   workflow_call:
@@ -9,134 +9,53 @@ on:
         default: main
     outputs:
       tier:
-        description: Risk tier of the pull request, 0 to 3; 3 when it could not be computed
+        description: 0 to 3; 3 when not computed
         value: ${{ jobs.risk.outputs.tier || '3' }}
       agent_merge_allowed:
-        description: true when an agent may merge the pull request without a human; false when not computed
+        description: true when a pull request may merge without a human; false when not computed
         value: ${{ jobs.risk.outputs.agent_merge_allowed || 'false' }}
       head_sha:
-        description: The commit the decision is for; empty when it could not be computed
+        description: The commit the decision is for; empty when not computed
         value: ${{ jobs.risk.outputs.head_sha }}
       decision:
-        description: The decision as JSON, without the list of paths (the artifact has it all); empty when not computed
+        description: '{tier, agent_merge_allowed, reasons} as JSON; empty when not computed'
         value: ${{ jobs.risk.outputs.decision }}
   pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
-  push:
-    branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 permissions: {}
-
-concurrency:
-  group: risk-tier-${{ github.repository }}-${{ github.event.pull_request.number || github.sha }}
 
 jobs:
   risk:
     name: Risk tier
-    if: ${{ !github.event.pull_request || github.event.pull_request.state == 'open' }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: write
-    defaults:
-      run:
-        shell: bash # with pipefail
-    # No decision means tier 3.
+      pull-requests: read
     outputs:
       tier: ${{ steps.report.outputs.tier || '3' }}
       agent_merge_allowed: ${{ steps.report.outputs.agent_merge_allowed || 'false' }}
       head_sha: ${{ steps.report.outputs.head_sha }}
       decision: ${{ steps.report.outputs.decision }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      # $1 = create: post a comment if there is none.
-      NOT_COMPUTED: |
-        marker='<!-- datagrok-risk-tier -->'
-        body="$marker
-        ### Risk tier not computed for \`${EVENT_HEAD_SHA:0:7}\`: treated as tier 3
-
-        Review by a human, with a risk note; no merge by an agent. [The run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) says why, or is still working.
-
-        <sub>[How it works](https://github.com/datagrok-ai/.github/blob/main/risk/README.md)</sub>"
-        id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
-          --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- datagrok-risk-tier -->"))) | .id' | head -n 1)
-        if [[ -n "$id" ]]; then
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" --silent
-        elif [[ "$1" == create ]]; then
-          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -f body="$body" --silent
-        fi
     steps:
-      - name: The earlier report is not for this commit
-        if: ${{ github.event.pull_request }}
-        run: bash -c "$NOT_COMPUTED" -- keep || echo "::notice title=Risk tier::Comment not rewritten"
-      - name: Get the resolver
-        id: resolver
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: datagrok-ai/.github
           ref: ${{ inputs.ref || 'main' }}
           persist-credentials: false
+          sparse-checkout: risk
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24 # path.matchesGlob is stable from 24.8
       - name: Report
         id: report
-        if: ${{ github.event.pull_request }}
-        timeout-minutes: 3
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RESOLVER_REF: ${{ inputs.ref || 'main' }}
         run: |
-          if [[ ! -f risk/pr.js ]]; then
-            echo "::warning title=Risk tier::No resolver at this ref of datagrok-ai/.github: nothing computed, treated as tier 3"
-            exit 0
-          fi
-          node --version && node risk/pr.js
-      - name: Keep the decision
-        if: ${{ steps.report.outputs.computed == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: risk-tier-${{ steps.report.outputs.head_sha }}
-          path: risk-tier.json
-          retention-days: 30
-          overwrite: true
-      - name: Say so when nothing was computed
-        if: ${{ always() && github.event.pull_request && steps.report.outputs.computed != 'true' }}
-        run: bash -c "$NOT_COMPUTED" -- create || echo "::notice title=Risk tier::Comment not rewritten"
-
-      # Push: every path classified, owners agree with manifests.
-      - name: Get the file list and the manifests
-        if: ${{ !github.event.pull_request }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: checked
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /RISK.yaml
-            package.json
-      - name: Every path is classified
-        if: ${{ !github.event.pull_request }}
-        working-directory: checked
-        run: |
-          [[ -f ../risk/resolve.js ]] || { echo "::error title=Risk tier coverage::No resolver at this ref of datagrok-ai/.github"; exit 1; }
-          git ls-files -s -z | node ../risk/resolve.js --coverage -s -z > ../unclassified.txt || failed=1
-          if [[ -n "${failed:-}" ]]; then
-            echo "::error title=Risk tier coverage::RISK.yaml is invalid or leaves paths unclassified: see the job summary"
-            { echo '**RISK.yaml is invalid or leaves these paths unclassified (first 200):**'; echo '```'; head -n 200 ../unclassified.txt | cat -v; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo 'RISK.yaml classifies every path.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Owners agree with the package manifests
-        if: ${{ !github.event.pull_request }}
-        working-directory: checked
-        run: |
-          git ls-files -z | node ../risk/owners.js --check > ../owners.txt || failed=1
-          if [[ -n "${failed:-}" ]]; then
-            echo "::error title=Risk tier owners::RISK.yaml and package.json name different owners: see the job summary"
-            { echo '**RISK.yaml and `package.json` `author` disagree:**'; echo '```'; head -n 200 ../owners.txt | cat -v; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          echo 'Owners agree with the package manifests.' >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f risk/pr.js ]]; then node --version && node risk/pr.js; exit; fi
+          echo "::warning title=Risk tier::No resolver at $RESOLVER_REF of datagrok-ai/.github: not computed, treated as tier 3"
+          echo "### Risk tier not computed: treated as tier 3 (no resolver at \`$RESOLVER_REF\`)" >> "$GITHUB_STEP_SUMMARY"
