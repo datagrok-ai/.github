@@ -1,6 +1,5 @@
 # Advisory check of a PR description against .github/pull_request_template.md; never fails, a finding is a warning.
 # Callers: `uses: datagrok-ai/.github/.github/workflows/pr-description.yaml@main` on `pull_request`.
-# Tests: .github/scripts/pr-description.test.js.
 name: PR description
 on:
   workflow_call:
