@@ -236,6 +236,7 @@ CI runs that wait for approval, approved by hand (the App's behaviour here is un
 | 36 open filler pull requests newer than the queued ones | #53, #55-#89 | the queued ones (older than the 30 newest) were found and handled |
 | Transient failure | #95 | update call failing twice (simulated `gh`): run red, exit 1, pull request unchanged; next run updated it, merged |
 | Strict reading (`private/strict.json`, bypass: the `claude` App as a stand-in) | #97 | a person: `gh pr merge` "the base branch policy prohibits the merge"; `--admin` "Cannot update this protected ref"; auto-merge can be enabled, the pull request stays BLOCKED (auto-merge merges as the person who enabled it). The queue's merge with a token that is no bypass actor was refused (48293764574). A merge by the bypass App itself: not proven (no key). Ruleset removed after the probe. |
+| `rulesets.sh` on the sandbox | ruleset 29092687 | `apply` with a stale token refused; `private/stage2.json` applied with its token (a Team actor is `{"actor_id": <team id>, "actor_type": "Team", "bypass_mode": "pull_request"}`, accepted), `diff` then showed no difference; the original restored. GitHub Actions (15368) cannot be a bypass actor: "must be part of the ruleset source or owner organization" |
 
 Not proven: the App token (runs start without approval; `workflow_run` fires after a run the App's update
 started: after a run started by the workflow token it did not, so the red #50 waited for a manual dispatch);
