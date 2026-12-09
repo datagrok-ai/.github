@@ -29,12 +29,13 @@ jobs:
           missing=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | perl -0pe 's/<!--.*?(-->|\z)//gs' | tr -d '\r' | awk '
             /^\*\*(Issue|Summary|Changelog):\*\*[ \t]*[^ \t]/ { name = $0; sub(/:.*/, "", name); filled[substr(name, 3)] = 1 }
             /^\*\*[^*:]+\*\*/ { group = $0; sub(/^\*\*/, "", group); sub(/\*\*.*/, "", group) }
+            /^[ \t]*$/ || /^#/ { group = "" }
             /^[ \t]*[-*] \[[xX]\]/ { ticked[group]++ }
             END {
               n = split("Issue,Summary,Changelog", line, ",")
               for (i = 1; i <= n; i++) if (!filled[line[i]]) out = out ", " line[i]
               if (ticked["Risk tier"] != 1) out = out ", Risk tier (tick one)"
-              if (ticked["Tests"] < 1) out = out ", Tests"
+              if (ticked["Tests"] != 1) out = out ", Tests (tick one)"
               if (ticked["Author"] != 1) out = out ", Author (tick one)"
               print substr(out, 3)
             }')
