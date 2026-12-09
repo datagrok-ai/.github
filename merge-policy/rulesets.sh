@@ -1,22 +1,13 @@
 #!/usr/bin/env bash
-# Compare a ruleset file with the live ruleset of the same name, and apply it only after the comparison was seen.
-#   rulesets.sh diff     <owner/repo> <file.json>                 what apply would change, and the token that allows it
-#   rulesets.sh apply    <owner/repo> <file.json> <token>         apply, if the live ruleset still is what diff showed
-#   rulesets.sh disable  <owner/repo> <ruleset name> [<token>]    rollback: enforcement off; without a token, a dry run
-#   rulesets.sh live     <owner/repo>                             every rule that guards the default branch today
-#   rulesets.sh history  <owner/repo> <ruleset name>              who changed, disabled or enabled it, and when
-#   rulesets.sh bypasses <owner/repo> [day|week|month]            pushes and merges that bypassed a rule, and the rule
-# A file belongs to the repository in its _meta.repo; the sandboxes datagrok-ai/sdlc-sandbox-* take any file.
-# Placeholders: MERGE_POLICY_APP_ID, JENKINS_APP_ID, BYPASS_TEAM_ID, MERGE_QUEUE_APP_ID (README, "Before stage 2").
-# The script never deletes a ruleset. Sourced, it only defines the functions (test.sh).
+# Show and apply rulesets: diff|apply|disable|live|history|bypasses (README, "Commands"). Never deletes.
 set -euo pipefail
 GH=${GH:-gh}
 DATAGROKCI_APP=4595447
 die() { echo "rulesets.sh: $*" >&2; exit 1; }
 
-# File -> the JSON to send, on stdout. Refuses a file for another repository and any unset placeholder.
+# File -> the JSON to send, with the ids filled in.
 desired() {
-  local repo=$1 file=$2 owner json p v
+  local repo=$1 file=$2 owner json p v seen=' '
   owner=$(jq -er '._meta.repo' "$file") || die "$file has no _meta.repo"
   [ "$owner" = "$repo" ] || [[ $repo == datagrok-ai/sdlc-sandbox-* ]] || die "$file is for $owner, not $repo"
   json=$(jq -e 'del(._meta)' "$file") || die "$file is not JSON"
@@ -26,45 +17,44 @@ desired() {
     grep -q "\"$p\"" <<<"$json" || continue
     v=${!p:-}
     [[ $v =~ ^[0-9]+$ ]] || die "$file needs $p: a numeric id (README, \"Before stage 2\")"
+    v=$((10#$v))
+    [ "$p" = BYPASS_TEAM_ID ] || [ "$v" != "$DATAGROKCI_APP" ] || die "$p is the DatagrokCI App, whose key any workflow in public and help can read"
+    [[ $seen != *" $v "* ]] || die "$p repeats an id given to another placeholder: $v"
+    seen+="$v "
     json=$(jq -e --arg p "$p" --argjson v "$v" 'walk(if . == $p then $v else . end)' <<<"$json")
   done
-  [ "${JENKINS_APP_ID:-}" != "$DATAGROKCI_APP" ] || die "JENKINS_APP_ID is the DatagrokCI App, whose key any workflow in public and help can read"
   printf '%s\n' "$json"
 }
 
-# Warnings and refusals that need the live organization: run before every apply.
 preconditions() {
-  local repo=$1 json=$2 vis repos
+  local repo=$1 json=$2 out names
   if jq -e --argjson d "$DATAGROKCI_APP" 'any(.bypass_actors[]?; .actor_id == $d)' <<<"$json" >/dev/null; then
-    # The DatagrokCI key must live only in an environment for the default branch (README, checklist step 2).
-    if vis=$("$GH" api orgs/datagrok-ai/actions/secrets/DATAGROKCI_APP_KEY --jq .visibility 2>&1); then
-      [ "$vis" = selected ] || die "DATAGROKCI_APP_KEY is an org secret visible to $vis repositories"
-      repos=$("$GH" api --paginate orgs/datagrok-ai/actions/secrets/DATAGROKCI_APP_KEY/repositories --jq '.repositories[].name')
-      ! grep -qxE 'public|help' <<<"$repos" || die "DATAGROKCI_APP_KEY is still an org secret of public or help"
-    else
-      [[ $vis == *"Not Found"* ]] || die "cannot read the org secret DATAGROKCI_APP_KEY: $vis"
+    # The DatagrokCI key may live only in an environment (README, checklist step 2).
+    if out=$("$GH" api orgs/datagrok-ai/actions/secrets/DATAGROKCI_APP_KEY 2>&1); then
+      die "DATAGROKCI_APP_KEY is an org secret"
     fi
-    ! "$GH" api "repos/$repo/actions/secrets" --jq '.secrets[].name' | grep -qx DATAGROKCI_APP_KEY ||
-      die "DATAGROKCI_APP_KEY is a repository secret of $repo"
+    [[ $out == *"Not Found"* ]] || die "cannot read the org secret DATAGROKCI_APP_KEY: $out"
+    names=$("$GH" api --paginate "repos/$repo/actions/secrets" --jq '.secrets[].name') || die "cannot read the secrets of $repo"
+    ! grep -qx DATAGROKCI_APP_KEY <<<"$names" || die "DATAGROKCI_APP_KEY is a repository secret of $repo"
   fi
   if jq -e 'any(.rules[]; .type == "merge_queue") and any(.rules[]; .parameters.required_status_checks[]?.context == "merge-policy")' \
     <<<"$json" >/dev/null; then
-    echo "::warning::merge-policy is required with a merge queue: the gate must report on merge_group commits, or every group is ejected (README, contract)" >&2
+    echo "::warning::merge-policy is required with a merge queue: the gate must report on merge_group commits (README, contract)" >&2
   fi
 }
 
-# Only what a file sets, in a stable order: ids, dates and links are not compared.
+# Only what a file sets, in a stable order.
 normal() { jq -S '{name, target, enforcement, conditions, bypass_actors: (.bypass_actors // [] | sort_by(.actor_type, .actor_id)), rules: (.rules // [] | sort_by(.type))}'; }
 token() { printf '%s\n%s\n%s\n' "$1" "$2" "$3" | shasum -a 256 | cut -c1-12; }  # repo, live, wanted
 
-# The live ruleset of that exact name: its JSON, or {} when there is none. Two of the same name is an error.
+# The live ruleset of that name, or {} when there is none.
 live() {
   local ids n
-  ids=$("$GH" api --paginate "repos/$1/rulesets" --jq ".[] | select(.name == \"$2\") | .id")
+  ids=$("$GH" api --paginate "repos/$1/rulesets" --jq ".[] | select(.name == \"$2\") | .id") || die "cannot read the rulesets of $1"
   n=$(grep -c . <<<"$ids" || true)
   case $n in
     0) echo '{}' ;;
-    1) "$GH" api "repos/$1/rulesets/$ids" ;;
+    1) "$GH" api "repos/$1/rulesets/$ids" || die "cannot read ruleset $ids of $1" ;;
     *) die "$1 has $n rulesets named \"$2\": resolve by hand" ;;
   esac
 }

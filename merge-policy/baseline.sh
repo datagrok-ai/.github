@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Stage 1 report: what stage 2 would have blocked among the last N merged pull requests of each repository.
-#   baseline.sh [N] [owner/repo ...]        default: 100 of datagrok-ai/core, public, private
-# A pull request counts as approved when someone other than its author left an APPROVED review; its checks count
-# as not green when any check of the head commit is neither success, neutral nor skipped. Direct pushes are not
-# pull requests: the README counts those.
+# Stage 1 report: what stage 2 would have blocked. baseline.sh [N] [owner/repo ...]
 set -euo pipefail
 n=${1:-100}; shift || true
 [ $# -gt 0 ] || set -- datagrok-ai/core datagrok-ai/public datagrok-ai/private

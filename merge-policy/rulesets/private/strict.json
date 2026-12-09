@@ -16,6 +16,11 @@
   },
   "bypass_actors": [
     {
+      "actor_id": "BYPASS_TEAM_ID",
+      "actor_type": "Team",
+      "bypass_mode": "pull_request"
+    },
+    {
       "actor_id": "MERGE_QUEUE_APP_ID",
       "actor_type": "Integration",
       "bypass_mode": "always"
