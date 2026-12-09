@@ -1,9 +1,24 @@
-<!-- One line per field. Write `none` where a field does not apply; anything longer goes below the list. -->
-- **Issue:** <!-- `Closes #N`, another repo: `Closes datagrok-ai/<repo>#N`, or `none` and the reason -->
-- **Summary:** <!-- what changes for the user or the developer, in one or two sentences -->
-- **Tests:** <!-- added, updated, or which existing ones cover it; `none` and why -->
-- **Changelog:** <!-- the line for the release notes, or `none` -->
-- **Risk tier:** <!-- 0 docs, tests, help · 1 plugins, packages · 2 JS API, grid, viewers · 3 security, auth, migrations, infra -->
-- **JS API:** <!-- `no change`, or what was added, removed or changed -->
-- **UI:** <!-- `no change`, or a screenshot or video -->
-- **Author:** <!-- `human`, `agent` (which one), or `human with agent` -->
+<!-- Fill in the three lines and tick the boxes. Anything longer goes at the bottom. -->
+**Issue:** <!-- `Closes #N`, another repo: `Closes datagrok-ai/<repo>#N`, or `none` and the reason -->
+**Summary:** <!-- what changes for the user or the developer, in one or two sentences -->
+**Changelog:** <!-- the line for the release notes, or `none` -->
+
+**Risk tier** <!-- tick one -->
+- [ ] 0: docs, tests, help
+- [ ] 1: plugins, non-core packages
+- [ ] 2: JS API, grid, viewers
+- [ ] 3: security, auth, migrations, infra
+
+**Tests** <!-- tick one -->
+- [ ] Added or updated
+- [ ] Existing tests cover it
+- [ ] None, because: <!-- the reason -->
+
+**Touches** <!-- tick any -->
+- [ ] JS API
+- [ ] UI, with a screenshot or video below
+
+**Author** <!-- tick one -->
+- [ ] Human
+- [ ] Human with an AI agent
+- [ ] AI agent

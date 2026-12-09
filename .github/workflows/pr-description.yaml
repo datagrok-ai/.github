@@ -26,18 +26,22 @@ jobs:
         shell: bash
         run: |
           # The body is untrusted text: read from the event file, matched against patterns, never printed.
-          body=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | perl -0pe 's/<!--.*?(-->|\z)//gs')
-          missing=()
-          for field in Issue Summary Tests Changelog 'Risk tier' 'JS API' UI Author; do
-            value='[^[:space:]]'
-            [[ $field == 'Risk tier' ]] && value='[0-3]([^0-9]|$)'
-            grep -qE "^[-*] \*\*$field:\*\*[[:space:]]*$value" <<<"$body" || missing+=("$field")
-          done
-          if ((${#missing[@]} == 0)); then
+          missing=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | perl -0pe 's/<!--.*?(-->|\z)//gs' | tr -d '\r' | awk '
+            /^\*\*(Issue|Summary|Changelog):\*\*[ \t]*[^ \t]/ { name = $0; sub(/:.*/, "", name); filled[substr(name, 3)] = 1 }
+            /^\*\*[^*:]+\*\*/ { group = $0; sub(/^\*\*/, "", group); sub(/\*\*.*/, "", group) }
+            /^[-*] \[[xX]\]/ { ticked[group]++ }
+            END {
+              n = split("Issue,Summary,Changelog", line, ",")
+              for (i = 1; i <= n; i++) if (!filled[line[i]]) out = out ", " line[i]
+              if (ticked["Risk tier"] != 1) out = out ", Risk tier (tick one)"
+              if (ticked["Tests"] < 1) out = out ", Tests"
+              if (ticked["Author"] != 1) out = out ", Author (tick one)"
+              print substr(out, 3)
+            }')
+          if [[ -z $missing ]]; then
             echo 'PR description: OK' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          list=$(printf '%s, ' "${missing[@]}")
-          finding="Not filled in: ${list%, }. Fill in every field of the pull request template; write \`none\` where one does not apply. Risk tier is a number from 0 to 3."
+          finding="Not filled in: $missing. See the pull request template."
           echo "::warning title=PR description::$finding"
           echo "**PR description:** $finding" >> "$GITHUB_STEP_SUMMARY"
