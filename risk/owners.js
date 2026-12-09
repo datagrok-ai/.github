@@ -2,7 +2,8 @@
 'use strict';
 // Owners in RISK.yaml against the other places that name an owner. No dependencies.
 //   --check: every tracked package.json whose `author` is known must have that author as its owner in RISK.yaml,
-//            unless the rule that gives the owner is for that package and carries a `note` that says why not.
+//            unless the rule that gives the owner is for that package and carries an `owner_note` that says why not
+//            (a tier `note` does not count).
 //   --emit:  the owner rules of RISK.yaml as first-match rules, the shape of autofix cfg/owners.json `rules`.
 
 const fs = require('fs');
@@ -33,14 +34,14 @@ function check(riskText, tiers, manifests, authors) {
       problems.push(`${manifest.path}: author ${JSON.stringify(author.text)} is not in authors.json`);
       return;
     }
-    const {owner, pattern, note} = owners[i];
+    const {owner, pattern, owner_note: ownerNote} = owners[i];
     if (author.login === null || owner === `@${author.login}`)
       return;
     const dir = path.posix.dirname(manifest.path);
-    const explained = note && pattern !== null && pattern.startsWith(dir + '/');
+    const explained = ownerNote && pattern !== null && pattern.startsWith(dir + '/');
     if (!explained)
       problems.push(`${manifest.path}: author is @${author.login}, RISK.yaml says ${owner} (${pattern}). ` +
-        `Make them agree, or say why not in the "note" of a rule for ${dir}/**`);
+        `Make them agree, or say why not in the "owner_note" of a rule for ${dir}/**`);
   });
   return problems;
 }

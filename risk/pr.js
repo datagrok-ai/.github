@@ -6,7 +6,7 @@
 // Everything of the pull request is read through the API as data; none of its code is checked out or run.
 
 const fs = require('fs');
-const {resolve, coverage, declaredTier, loadTiers, BudgetError} = require('./resolve.js');
+const {resolve, coverage, declaredTier, loadTiers, BudgetError, LINK_MODES} = require('./resolve.js');
 
 const MARKER = '<!-- datagrok-risk-tier -->';
 const RISK_FILE = 'RISK.yaml';
@@ -146,6 +146,23 @@ async function checkProposed(sha, tree, tiers) {
   return proposed;
 }
 
+// The files of a pull request, as the API lists them, -> changes with file modes, and the number of distinct
+// files. A file that changes type (a file into a link) is listed twice, `removed` then `added`, and counts once.
+// The mode is looked up in both trees, as `git diff --raw` gives both: a link on either side counts.
+function changesOf(files, headTree, baseTree) {
+  const modeOf = (file) => {
+    const modes = [headTree && headTree.get(file), baseTree && baseTree.get(file)];
+    return modes.find((m) => LINK_MODES[m]) || modes.find((m) => m !== undefined);
+  };
+  const changes = [];
+  for (const f of files) {
+    changes.push({path: f.filename, change: f.status, mode: modeOf(f.filename)});
+    if (f.previous_filename)
+      changes.push({path: f.previous_filename, change: 'renamed-from', mode: modeOf(f.previous_filename)});
+  }
+  return {changes, count: new Set(files.map((f) => f.filename)).size};
+}
+
 async function pullRequest(event, tiers) {
   const deadline = Date.now() + BUDGET_MS;
   const number = event.pull_request.number;
@@ -157,13 +174,7 @@ async function pullRequest(event, tiers) {
   // File modes show symbolic links and submodules; the list of files does not carry them.
   const headTree = await treeAt(pr.head.sha);
   const baseTree = await treeAt(pr.base.sha);
-  const changes = [];
-  for (const f of files) {
-    const tree = f.status === 'removed' ? baseTree : headTree;
-    changes.push({path: f.filename, change: f.status, mode: tree ? tree.get(f.filename) : undefined});
-    if (f.previous_filename)
-      changes.push({path: f.previous_filename, change: 'renamed-from', mode: baseTree ? baseTree.get(f.previous_filename) : undefined});
-  }
+  const {changes, count} = changesOf(files, headTree, baseTree);
   // The decision is for the head and the base it was computed from: if either moved meanwhile, there is none.
   const now = await gh(`pulls/${number}`);
   const fallback = [];
@@ -172,7 +183,7 @@ async function pullRequest(event, tiers) {
   if (!headTree || !baseTree)
     fallback.push('file-modes-unknown');
   // The API lists at most 3000 files.
-  const incomplete = files.length !== pr.changed_files;
+  const incomplete = count !== pr.changed_files;
   const defaultBranch = pr.base.repo.default_branch;
   const baseIsDefault = pr.base.ref === defaultBranch;
   // A branch other than the default one can carry any RISK.yaml: whoever can push a branch can write it.
@@ -230,7 +241,7 @@ async function main() {
   return 0;
 }
 
-module.exports = {render, inert};
+module.exports = {render, inert, changesOf};
 
 if (require.main === module)
   main().then((exitCode) => process.exitCode = exitCode);

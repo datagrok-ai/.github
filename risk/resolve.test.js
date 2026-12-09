@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {globToRegExp, parseRisk, resolve, coverage, declaredTier, loadTiers, isUnsafePath, ownerRules} = require('./resolve.js');
-const {render} = require('./pr.js');
+const {render, changesOf} = require('./pr.js');
 const owners = require('./owners.js');
 
 const tiers = loadTiers();
@@ -403,7 +403,7 @@ test('command line: file modes, empty input', () => {
 
 test('owners: manifest authors against RISK.yaml, and the first-match rules for other tools', () => {
   const text = risk([{path: 'packages/**', tier: 1, owner: '@pkg'}, {path: 'packages/Chem/**', owner: '@chem'},
-    {path: 'packages/Old/**', owner: '@heir', note: 'the manifest names Ann, who left'}, {path: '**/*.md', tier: 0}]);
+    {path: 'packages/Old/**', owner: '@heir', owner_note: 'the manifest names Ann, who left'}, {path: '**/*.md', tier: 0}]);
   const authors = {'ann@x.io': 'ann', 'Chem Person': 'chem', 'team@x.io': null};
   const manifests = [{path: 'packages/Chem/package.json', author: 'Chem Person'},
     {path: 'packages/Old/package.json', author: {name: 'Ann', email: 'Ann@x.io'}},
@@ -417,6 +417,39 @@ test('owners: manifest authors against RISK.yaml, and the first-match rules for 
   assert.match(problems[1], /^packages\/Who\/package.json: author "Stranger <s@x.io>" is not in authors.json/);
   assert.deepEqual(ownerRules(text, tiers).map((r) => [r.pattern, r.owner]),
     [['packages/Old/**', '@heir'], ['packages/Chem/**', '@chem'], ['packages/**', '@pkg']]);
+  // A tier note does not explain an owner; an owner_note needs an owner.
+  const tierNote = risk([{path: 'packages/**', tier: 1, owner: '@pkg'}, {path: 'packages/Old/**', owner: '@heir', note: 'tier reason'}]);
+  assert.equal(owners.check(tierNote, tiers, [manifests[1]], authors).length, 1);
+  assert.throws(() => parseRisk(risk([{path: 'packages/**', tier: 1, owner_note: 'x'}]), tiers), /owner_note/);
   assert.deepEqual(owners.emit(text, tiers, 'public/', {heir1: {github: 'heir'}})[0], {pattern: 'public/packages/Old/**', owner: 'heir1'});
   assert.deepEqual(owners.emit(text, tiers, '', null)[2], {pattern: 'packages/**', owner: 'pkg'});
+});
+
+test('file into link: the API lists the path twice, the link and the count both hold (probe private#64, run 48292406501)', () => {
+  // GET pulls/64/files, patches left out; the pull request says changed_files: 3.
+  const files = [
+    {filename: 'plugins/bio/Bio/src/tests/Palettes-test.ts', status: 'removed'},
+    {filename: 'plugins/bio/Bio/src/tests/Palettes-test.ts', status: 'added'},
+    {filename: 'plugins/bio/Bio/src/tests/moved/container.json', status: 'renamed', previous_filename: 'plugins/bio/Bio/dockerfiles/container.json'},
+    {filename: 'plugins/bio/Bio/src/tests/vendored', status: 'added'},
+  ];
+  const base = new Map([['plugins/bio/Bio/src/tests/Palettes-test.ts', '100644'], ['plugins/bio/Bio/dockerfiles/container.json', '100644']]);
+  const head = new Map([['plugins/bio/Bio/src/tests/Palettes-test.ts', '120000'], ['plugins/bio/Bio/src/tests/moved/container.json', '100644'],
+    ['plugins/bio/Bio/src/tests/vendored', '160000']]);
+  const {changes, count} = changesOf(files, head, base);
+  assert.equal(count, 3);
+  assert.deepEqual(changes.slice(0, 2).map((c) => c.mode), ['120000', '120000']);
+  const rules = [{path: 'plugins/**', tier: 1, owner: '@bio'}, {path: 'plugins/*/*/src/tests/**', tier: 0},
+    {path: 'plugins/*/*/dockerfiles/**', tier: 3}];
+  const d = resolve(risk(rules), tiers, changes, {incomplete: count !== 3});
+  assert.deepEqual(d.reasons, ['link-changed']);
+  assert.deepEqual(d.paths.map((p) => [p.path, p.change, p.tier, p.fallback]), [
+    ['plugins/bio/Bio/src/tests/Palettes-test.ts', 'modified', 3, 'link-changed'],
+    ['plugins/bio/Bio/src/tests/moved/container.json', 'renamed', 0, null],
+    ['plugins/bio/Bio/dockerfiles/container.json', 'renamed-from', 3, null],
+    ['plugins/bio/Bio/src/tests/vendored', 'added', 3, 'link-changed']]);
+  // Merging keeps the stricter entry whatever the order, and a link given only once.
+  const twice = resolve(risk(rules), tiers, [{path: 'plugins/bio/Bio/src/tests/a.ts', change: 'added', mode: '120000'},
+    {path: 'plugins/bio/Bio/src/tests/a.ts', change: 'removed', mode: '100644'}]);
+  assert.deepEqual([twice.tier, twice.paths.length, twice.paths[0].fallback, twice.agent_merge_allowed], [3, 1, 'link-changed', false]);
 });
