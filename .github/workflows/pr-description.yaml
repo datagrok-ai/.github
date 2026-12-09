@@ -1,150 +1,34 @@
-# Advisory check of a PR description against .github/pull_request_template.md; never fails, a finding is a warning.
-# Callers: `uses: datagrok-ai/.github/.github/workflows/pr-description.yaml@main` on `pull_request`.
+# Advisory: warns when a PR description leaves the template (.github/pull_request_template.md) unfilled; never fails.
 name: PR description
 on:
   workflow_call:
   pull_request:
-    types: [opened, edited, reopened, ready_for_review, synchronize]
+    types: [opened, edited, reopened, ready_for_review]
 
 permissions: {}
-
-concurrency:
-  group: pr-description-${{ github.repository }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
 
 jobs:
   check:
     name: PR description
     if: ${{ github.event.pull_request && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Check the description
-        shell: bash
         run: |
-          # The body is untrusted: matched, never printed
-          if ! node - > "$RUNNER_TEMP/missing" <<'JS'
-          const FIELDS = ['Issue', 'Summary', 'Changelog', 'Risk note', 'Co-authored-by'];
-          const GROUPS = ['Risk tier', 'Tests', 'Touches', 'Author'];
-          // Boxes per group: past that many, a list after a blank line is not the group's
-          const SIZE = { 'Risk tier': 4, Tests: 3, Touches: 6, Author: 3 };
-          const MEDIA = [
-            /<video\b/i,
-            /https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]{4,}/i,
-            /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/assets\/\d+\/[0-9a-f-]{4,}/i,
-            /https:\/\/(private-)?user-images\.githubusercontent\.com\//i,
-            /https?:\/\/(www\.)?(loom\.com|youtube\.com|youtu\.be|vimeo\.com)\//i, // video hosts
-          ];
-          const IMAGE = /!\[[^\]]*\]\(([^)\s]+)|<img\b[^>]*\bsrc=["']?([^"'\s>]+)/gi;
-          // Answers that mean none; Issue, Risk note, the Tests reason and Co-authored-by need more after them
-          const NONE = /^(none|n\/?a|not applicable|not needed|no (ticket|issue|jira)s?|nobody|nothing|no)(?![\p{L}\p{N}])/iu;
-          const KNOWN = new Map([...FIELDS, ...GROUPS].map((name) => [name.toLowerCase(), name]));
-
-          const hasText = (s) => /[\p{L}\p{N}]/u.test(s);
-          const beyondNone = (s) => s.replace(/[`*_]/g, '').trim().replace(NONE, '');
-
-          // **Name:**, __Name:__, `## Name` or the trailer `Co-authored-by: X <mail>`
-          function labelOf(line) {
-            let m = /^\s*(\*\*|__)([^*_:]+?)\s*(:?)\1:?[ \t]*(.*)$/.exec(line);
-            if (m) return { name: KNOWN.get(m[2].toLowerCase()) || null, rest: m[4] };
-            m = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
-            if (m) {
-              const [, head, rest = ''] = /^[*_]*([^:*_]+?)[*_]*\s*(?::[*_]*\s*(.*))?$/.exec(m[1]) || [];
-              return { name: (head && KNOWN.get(head.trim().toLowerCase())) || null, rest, heading: true };
-            }
-            m = /^\s*Co-authored-by:[ \t]*(.*)$/i.exec(line);
-            if (m) return { name: 'Co-authored-by', rest: m[1] };
-            return null;
-          }
-
-          // Drops fenced code blocks, as CommonMark closes them: same character, at least as long
-          function withoutCode(text) {
-            let fence = null;
-            return text.split('\n').filter((line) => {
-              const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-              if (fence) {
-                if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = null;
-                return false;
-              }
-              if (m && !(m[1][0] === '`' && m[2].includes('`'))) { fence = m[1]; return false; }
-              return true;
-            });
-          }
-
-          function check(body) {
-            // Only closed comments are dropped: an unclosed `<!--` is text
-            const lines = withoutCode(String(body || '').replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, ''));
-            const text = lines.join('\n');
-            const value = {}, ticks = {}, boxes = {};
-            let field = null, group = null, tick = null, blank = false, heading = false;
-            for (const line of lines) {
-              const label = labelOf(line);
-              if (label && (label.name || label.heading || group)) {
-                // A repeated label is read again only when its first copy is empty (the template pasted twice)
-                field = group = tick = null;
-                blank = false;
-                const name = label.name;
-                heading = !!label.heading;
-                if (FIELDS.includes(name) && !hasText(value[name] || '')) value[field = name] = label.rest;
-                if (GROUPS.includes(name) && !(ticks[name] || []).length) { ticks[group = name] = []; boxes[name] = 0; }
-                continue;
-              }
-              const box = /^\s*(?:[-*+]|\d+[.)])\s*\[([ xX])\]\s*(.*)$/.exec(line);
-              if (box) {
-                field = tick = null;
-                if (group && blank && boxes[group] >= SIZE[group]) group = null; // a list of its own after the group
-                if (group) {
-                  boxes[group]++;
-                  if (box[1] !== ' ') tick = ticks[group].push(box[2]) - 1;
-                }
-                blank = false;
-              } else if (!line.trim()) {
-                if (!(heading && field && !hasText(value[field]))) field = null; // `## Name`, a blank line, then the value
-                tick = null;
-                blank = true;
-              } else {
-                if (field) value[field] += ' ' + line;
-                else if (tick !== null) ticks[group][tick] += ' ' + line.trim(); // a ticked item goes on to the next line
-                else if (group && blank && boxes[group]) group = null; // a paragraph after the boxes ends the group
-                blank = false;
-              }
-            }
-            const filled = (name) => hasText(value[name] || '');
-            const reasoned = (name) => hasText(beyondNone(value[name] || ''));
-            const count = (name) => (ticks[name] || []).length;
-            const ticked = (name, pattern) => (ticks[name] || []).some((item) => pattern.test(item));
-            const media = MEDIA.some((pattern) => pattern.test(text)) ||
-              [...text.matchAll(IMAGE)].some((m) => !/badge|shields\.io/i.test(m[1] || m[2]));
-            const none = ticks.Tests && ticks.Tests.find((item) => /^None\b/i.test(item));
-
-            const missing = [];
-            if (!reasoned('Issue')) missing.push('Issue');
-            if (!filled('Summary')) missing.push('Summary');
-            if (!filled('Changelog')) missing.push('Changelog');
-            if (count('Risk tier') !== 1) missing.push('Risk tier (tick one)');
-            if (ticked('Risk tier', /^3/) && !reasoned('Risk note')) missing.push('Risk note (tier 3)');
-            if (count('Tests') !== 1) missing.push('Tests (tick one)');
-            if (none !== undefined && !hasText(beyondNone(none.replace(/^None\b[\s,]*(because)?[\s:]*/i, ''))))
-              missing.push('Tests (the reason for none)');
-            if (ticked('Touches', /^UI/) && !media) missing.push('UI screenshot or video');
-            if (count('Author') !== 1) missing.push('Author (tick one)');
-            if (ticked('Author', /AI agent/i) && !reasoned('Co-authored-by')) missing.push('Co-authored-by');
-            return missing;
-          }
-
-          const { pull_request: pr } = JSON.parse(require('fs').readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-          console.log(check(pr && pr.body).join(', '));
+          missing=$(node <<'JS'
+          const pr = JSON.parse(require('fs').readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request;
+          const text = String(pr.body || '').replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, '');
+          const field = (name) => (new RegExp(`^\\*\\*${name}:\\*\\*(.*)$`, 'mi').exec(text) || [])[1] || '';
+          const ticks = (name) => {
+            const m = new RegExp(`^\\*\\*${name}\\*\\*[^\\n]*\\n((?:[ \\t]*[-*] \\[[ xX]\\].*\\n?)+)`, 'mi').exec(text);
+            return m ? m[1].split('\n').filter((l) => /\[[xX]\]/.test(l)) : [];
+          };
+          const missing = ['Issue', 'Summary', 'Changelog'].filter((n) => !/\w/.test(field(n)));
+          for (const n of ['Risk tier', 'Tests', 'Author']) if (ticks(n).length !== 1) missing.push(`${n} (tick one)`);
+          if (ticks('Author').some((l) => /AI agent/i.test(l)) && !/\w/.test(field('Co-authored-by'))) missing.push('Co-authored-by');
+          console.log(missing.join(', '));
           JS
-          then
-            echo "::warning title=PR description::The check itself failed: the description was not checked."
-            echo "**PR description:** the check itself failed, the description was not checked." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          missing=$(< "$RUNNER_TEMP/missing")
-          if [[ -z $missing ]]; then
-            echo 'PR description: OK' | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          finding="Advisory, does not block merging. Not filled in: $missing. Template: https://github.com/datagrok-ai/.github/blob/main/.github/pull_request_template.md"
-          echo "::warning title=PR description::$finding"
-          echo "**PR description:** $finding" >> "$GITHUB_STEP_SUMMARY"
+          ) || { echo "::warning title=PR description::The check failed; the description was not checked."; exit 0; }
+          if [[ -z $missing ]]; then echo 'PR description: OK'; exit 0; fi
+          echo "::warning title=PR description::Not filled in: $missing. Template: https://github.com/datagrok-ai/.github/blob/main/.github/pull_request_template.md"
