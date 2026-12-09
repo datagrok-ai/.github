@@ -11,7 +11,7 @@
 #     review:
 #       uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@MAIN_SHA
 #       with: {ref: MAIN_SHA, allowed_bots: 'datagrokci[bot]'}
-#       secrets: {CLAUDE_CODE_OAUTH_TOKEN: '${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}'}
+#       secrets: inherit # explicit secrets leave the environment's App key empty here, even declared
 #       permissions: {contents: read, pull-requests: read}
 name: Agent review
 on:
@@ -27,7 +27,6 @@ on:
         default: ''
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: {required: true}
-      AGENT_REVIEW_APP_KEY: {required: false} # from environment agent-review
 
 permissions: {}
 
