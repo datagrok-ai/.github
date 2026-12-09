@@ -24,8 +24,10 @@ async function targets(c, name, event, manual) {
     const open = await c.pages(`pulls?state=open&base=${encodeURIComponent(event.repository.default_branch)}`);
     const out = [];
     for (const p of open.items) {
-      const last = (await c.gh(`commits/${p.head.sha}/statuses?per_page=100`)).find((s) => /^merge-policy( \(report\))?$/.test(s.context));
-      if (last && last.state === 'success' && (last.context === 'merge-policy' || /^report only: would pass/.test(last.description)))
+      // An unreadable status is re-decided rather than skipped.
+      const statuses = await c.gh(`commits/${p.head.sha}/statuses?per_page=100`).catch(() => null);
+      const last = statuses && statuses.find((s) => /^merge-policy( \(report\))?$/.test(s.context));
+      if (!statuses || last && last.state === 'success' && (last.context === 'merge-policy' || /^report only: would pass/.test(last.description)))
         out.push({number: p.number, expected: p.head.sha});
     }
     return out;
