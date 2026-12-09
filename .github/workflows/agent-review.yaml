@@ -66,6 +66,6 @@ jobs:
           echo "$d"
           jq -e .agent_merge_allowed <<<"$d" >/dev/null || stop "risk tier $(jq .tier <<<"$d") needs a person"
           # Bound to the checked commit: a later push leaves this approval stale.
-          GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$REPO/pulls/$PR/reviews" -f commit_id="$SHA" -f event=APPROVE \
+          GH_TOKEN=$APP_TOKEN gh api --silent -X POST "repos/$REPO/pulls/$PR/reviews" -f commit_id="$SHA" -f event=APPROVE \
             -f body="Agent review of ${SHA:0:7}: no findings. Risk tier $(jq .tier <<<"$d"), $lines lines."
           echo "::notice title=Agent review::#$PR approved at ${SHA:0:7}"
