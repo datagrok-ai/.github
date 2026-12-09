@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2329  # stub() is called through $GH
+# shellcheck disable=SC2317,SC2329  # stub() is called through $GH
 # Tests of the pure parts of rulesets.sh. No network: `gh` is a stub.
 set -uo pipefail
-cd "$(dirname "$0")"
-# shellcheck source=rulesets.sh
+cd "$(dirname "$0")" || exit 1
+# shellcheck source=merge-policy/rulesets.sh
 . ./rulesets.sh
 set +e
 fails=0
@@ -42,5 +42,4 @@ ok "$( (preconditions datagrok-ai/public "$(desired datagrok-ai/public rulesets/
 lv() { live datagrok-ai/x "master: merge policy"; }
 stub() { echo 5; echo 6; }
 ok "$( (lv) 2>&1 | grep -c 'has 2 rulesets')" 1 "two rulesets of one name refuse"
-GH=gh
 exit $((fails > 0))
