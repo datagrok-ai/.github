@@ -1,13 +1,13 @@
 # Advisory check that a pull request description fills in the fields of the organization's
 # template, .github/pull_request_template.md in this repository. It never fails: a finding is a
 # warning annotation plus a line in the run summary.
-# A repository turns it on with one job on `pull_request` (opened, edited, reopened, ready_for_review):
+# A repository turns it on with one job on `pull_request` (opened, edited, reopened, ready_for_review, synchronize):
 #   uses: datagrok-ai/.github/.github/workflows/pr-description.yaml@main
 name: PR description
 on:
   workflow_call:
   pull_request:
-    types: [opened, edited, reopened, ready_for_review]
+    types: [opened, edited, reopened, ready_for_review, synchronize]
 
 permissions: {}
 
@@ -29,7 +29,7 @@ jobs:
           missing=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | perl -0pe 's/<!--.*?(-->|\z)//gs' | tr -d '\r' | awk '
             /^\*\*(Issue|Summary|Changelog):\*\*[ \t]*[^ \t]/ { name = $0; sub(/:.*/, "", name); filled[substr(name, 3)] = 1 }
             /^\*\*[^*:]+\*\*/ { group = $0; sub(/^\*\*/, "", group); sub(/\*\*.*/, "", group) }
-            /^[-*] \[[xX]\]/ { ticked[group]++ }
+            /^[ \t]*[-*] \[[xX]\]/ { ticked[group]++ }
             END {
               n = split("Issue,Summary,Changelog", line, ",")
               for (i = 1; i <= n; i++) if (!filled[line[i]]) out = out ", " line[i]
@@ -42,6 +42,6 @@ jobs:
             echo 'PR description: OK' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          finding="Not filled in: $missing. See the pull request template."
+          finding="Not filled in: $missing. Template: https://github.com/datagrok-ai/.github/blob/main/.github/pull_request_template.md"
           echo "::warning title=PR description::$finding"
           echo "**PR description:** $finding" >> "$GITHUB_STEP_SUMMARY"
