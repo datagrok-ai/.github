@@ -1,6 +1,7 @@
 # Advisory check that a pull request description fills in the fields of the organization's
 # template, .github/pull_request_template.md in this repository. It never fails: a finding is a
-# warning annotation plus a line in the run summary.
+# warning annotation plus a line in the run summary. The rules are .github/scripts/pr-description.js,
+# taken from this repository at the commit of this file: nothing from the pull request is run.
 # A repository turns it on with one job on `pull_request` (opened, edited, reopened, ready_for_review, synchronize):
 #   uses: datagrok-ai/.github/.github/workflows/pr-description.yaml@main
 name: PR description
@@ -21,41 +22,26 @@ jobs:
     # Agents' pull requests are checked like anyone's; only Dependabot's are not.
     if: ${{ !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
+      - name: Get the check
+        continue-on-error: true # advisory: without the script the next step warns
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: datagrok-ai/.github
+          # The commit of this workflow file; in this repository's own pull requests, the merge commit.
+          ref: ${{ github.job_workflow_sha || github.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
       - name: Check the description
         shell: bash
         run: |
           # The body is untrusted text: read from the event file, matched against patterns, never printed.
-          missing=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | perl -0pe 's/<!--.*?(-->|\z)//gs' | tr -d '\r' | awk '
-            /!\[|<img|<video|user-attachments/ { media = 1 }
-            /^\*\*[^*:]+:\*\*/ {
-              name = $0; sub(/:\*\*.*/, "", name); name = substr(name, 3)
-              value = $0; sub(/^\*\*[^*:]+:\*\*[ \t]*/, "", value)
-              if (value != "" && !(name == "Issue" && tolower(value) ~ /^none[ .:]*$/)) filled[name] = 1
-            }
-            /^\*\*[^*:]+\*\*/ { group = $0; sub(/^\*\*/, "", group); sub(/\*\*.*/, "", group) }
-            /^[ \t]*$/ || /^#/ { group = "" }
-            /^[ \t]*[-*] \[[xX]\]/ {
-              ticked[group]++
-              item = $0; sub(/^[ \t]*[-*] \[[xX]\][ \t]*/, "", item)
-              if (group == "Risk tier" && item ~ /^3/) tier3 = 1
-              if (group == "Tests" && item ~ /^None, because:[ \t]*$/) noreason = 1
-              if (group == "Touches" && item ~ /^UI/) ui = 1
-              if (group == "Author" && item ~ /^Human with/) withagent = 1
-            }
-            END {
-              n = split("Issue,Summary,Changelog", line, ",")
-              for (i = 1; i <= n; i++) if (!filled[line[i]]) out = out ", " line[i]
-              if (ticked["Risk tier"] != 1) out = out ", Risk tier (tick one)"
-              if (tier3 && !filled["Risk note"]) out = out ", Risk note (tier 3)"
-              if (ticked["Tests"] != 1) out = out ", Tests (tick one)"
-              if (noreason) out = out ", Tests (the reason for none)"
-              if (ui && !media) out = out ", UI screenshot or video"
-              if (ticked["Author"] != 1) out = out ", Author (tick one)"
-              if (withagent && !filled["Co-authored-by"]) out = out ", Co-authored-by"
-              print substr(out, 3)
-            }')
+          if ! missing=$(node .github/scripts/pr-description.js "$GITHUB_EVENT_PATH"); then
+            echo "::warning title=PR description::The check itself failed: the description was not checked."
+            echo "**PR description:** the check itself failed, the description was not checked." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [[ -z $missing ]]; then
             echo 'PR description: OK' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0

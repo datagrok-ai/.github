@@ -1,0 +1,22 @@
+# Unit tests of the scripts the shared workflows run.
+name: Tests
+on:
+  pull_request:
+    paths: ['.github/scripts/**', '.github/pull_request_template.md', '.github/workflows/tests.yaml']
+  push:
+    branches: [main]
+    paths: ['.github/scripts/**', '.github/pull_request_template.md', '.github/workflows/tests.yaml']
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    name: Scripts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test .github/scripts/*.test.js

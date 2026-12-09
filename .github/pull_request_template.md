@@ -29,4 +29,4 @@
 - [ ] Human with an AI agent
 - [ ] AI agent
 
-**Co-authored-by:** <!-- with an AI agent: which one; otherwise leave empty -->
+**Co-authored-by:** <!-- an AI agent took part: which one; a human alone: leave empty -->
