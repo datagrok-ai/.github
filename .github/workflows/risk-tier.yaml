@@ -1,0 +1,61 @@
+# Risk tier of a pull request (risk/README.md). Safe for pull_request_target: never checks out or runs the pull request.
+name: Risk tier
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch, tag or commit of datagrok-ai/.github to take the resolver from; the same as after the @ of `uses`
+        type: string
+        default: main
+    outputs:
+      tier:
+        description: 0 to 3; 3 when not computed
+        value: ${{ jobs.risk.outputs.tier || '3' }}
+      agent_merge_allowed:
+        description: true when a pull request may merge without a human; false when not computed
+        value: ${{ jobs.risk.outputs.agent_merge_allowed || 'false' }}
+      head_sha:
+        description: The commit the decision is for; empty when not computed
+        value: ${{ jobs.risk.outputs.head_sha }}
+      decision:
+        description: '{tier, agent_merge_allowed, reasons} as JSON; empty when not computed'
+        value: ${{ jobs.risk.outputs.decision }}
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  risk:
+    name: Risk tier
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      tier: ${{ steps.report.outputs.tier || '3' }}
+      agent_merge_allowed: ${{ steps.report.outputs.agent_merge_allowed || 'false' }}
+      head_sha: ${{ steps.report.outputs.head_sha }}
+      decision: ${{ steps.report.outputs.decision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          repository: datagrok-ai/.github
+          ref: ${{ inputs.ref || 'main' }}
+          persist-credentials: false
+          sparse-checkout: risk
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24 # path.matchesGlob is stable from 24.8
+      - name: Report
+        id: report
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RESOLVER_REF: ${{ inputs.ref || 'main' }}
+        run: |
+          if [[ -f risk/pr.js ]]; then node --version && node risk/pr.js; exit; fi
+          echo "::warning title=Risk tier::No resolver at $RESOLVER_REF of datagrok-ai/.github: not computed, treated as tier 3"
+          echo "### Risk tier not computed: treated as tier 3 (no resolver at \`$RESOLVER_REF\`)" >> "$GITHUB_STEP_SUMMARY"
