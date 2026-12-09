@@ -1,4 +1,5 @@
 # .github/workflows/agent-review.yaml of a repository: runs from the default branch after the review workflow named below.
+# MAIN_SHA: a commit of datagrok-ai/.github main, the same in both places; move it by a pull request (merge-policy/agent-review/README.md).
 name: Agent review
 on:
   workflow_run:
@@ -7,9 +8,9 @@ on:
 permissions: {}
 jobs:
   review:
-    uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@main
+    uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@MAIN_SHA
+    with: {ref: MAIN_SHA}
     permissions:
       contents: read
       pull-requests: write
       actions: read
-    secrets: inherit

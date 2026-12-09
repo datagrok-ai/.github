@@ -5,13 +5,9 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: Branch, tag or commit of datagrok-ai/.github to take the resolver from; the same as after the @ of `uses`
+        description: Commit of datagrok-ai/.github to take the resolver from; the same as after the @ of `uses`
         type: string
-        default: main
-      stand_in:
-        description: Sandboxes only. The workflow token approves when there is no reviewer App
-        type: boolean
-        default: false
+        required: true
 
 permissions: {}
 
@@ -20,7 +16,7 @@ jobs:
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: ${{ !inputs.stand_in && 'agent-review' || '' }}
+    environment: agent-review
     permissions:
       contents: read
       pull-requests: write
@@ -34,12 +30,11 @@ jobs:
         continue-on-error: true # no verdict, no approval
         with: {name: agent-review-verdict, path: '${{ runner.temp }}/verdict', run-id: '${{ github.event.workflow_run.id }}', github-token: '${{ github.token }}'}
       - id: app
-        if: ${{ !inputs.stand_in }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with: {app-id: '${{ vars.AGENT_REVIEW_APP_ID }}', private-key: '${{ secrets.AGENT_REVIEW_APP_KEY }}'}
       - env:
           GH_TOKEN: ${{ github.token }}
-          APP_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.workflow_run.head_sha }}
           PR: ${{ github.event.workflow_run.pull_requests[0].number }}
@@ -52,7 +47,8 @@ jobs:
           jq -e --arg h "$SHA" '.verdict == "approve" and .head_sha == $h and .findings == []' "$V" >/dev/null || stop "the verdict is not a clean approval of $SHA"
           gh api "repos/$REPO/pulls/$PR" > "$T/pr.json"
           jq -e --arg h "$SHA" --arg r "$REPO" '.state == "open" and .head.sha == $h and .head.repo.full_name == $r' "$T/pr.json" >/dev/null || stop "the head moved, or a fork"
-          lines=$(jq '.additions + .deletions' "$T/pr.json"); (( lines <= 400 )) || stop "$lines lines changed, more than 400"
+          # A second pull request of the same commit (into another base) could have left this verdict.
+          [[ $(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.state == "open") | .number] | tostring') == "[$PR]" ]] || stop "not the only open pull request of $SHA"
           base=$(jq -r .base.sha "$T/pr.json")
           gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[]' | jq -s . > "$T/files.json"
           gh api "repos/$REPO/git/trees/$SHA?recursive=1" > "$T/head.json"
@@ -66,6 +62,12 @@ jobs:
           echo "$d"
           jq -e .agent_merge_allowed <<<"$d" >/dev/null || stop "risk tier $(jq .tier <<<"$d") needs a person"
           # Bound to the checked commit: a later push leaves this approval stale.
-          GH_TOKEN=$APP_TOKEN gh api --silent -X POST "repos/$REPO/pulls/$PR/reviews" -f commit_id="$SHA" -f event=APPROVE \
-            -f body="Agent review of ${SHA:0:7}: no findings. Risk tier $(jq .tier <<<"$d"), $lines lines."
+          id=$(GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$REPO/pulls/$PR/reviews" -f commit_id="$SHA" -f event=APPROVE \
+            -f body="Agent review of ${SHA:0:7}: no findings. Risk tier $(jq .tier <<<"$d")." --jq .id)
+          # If the head moved since the check and the approval still went through, dismiss it.
+          if [[ $(gh api "repos/$REPO/pulls/$PR" --jq .head.sha) != "$SHA" ]]; then
+            [[ $(gh api "repos/$REPO/pulls/$PR/reviews/$id" --jq .state) != APPROVED ]] ||
+              GH_TOKEN=$APP_TOKEN gh api --silent -X PUT "repos/$REPO/pulls/$PR/reviews/$id/dismissals" -f event=DISMISS -f message="The head moved after ${SHA:0:7} was reviewed."
+            stop "the head moved after the approval, dismissed"
+          fi
           echo "::notice title=Agent review::#$PR approved at ${SHA:0:7}"

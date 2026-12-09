@@ -22,26 +22,27 @@ has to leave a verdict. Three additions to the `claude` job, nothing else change
 
    ```yaml
    - name: Verdict
+     id: verdict
      if: github.event_name == 'pull_request' && steps.claude.outputs.structured_output != ''
      env:
        OUTPUT: ${{ steps.claude.outputs.structured_output }}
        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-     run: jq -n --argjson o "$OUTPUT" --arg h "$HEAD_SHA" '{verdict: $o.verdict, head_sha: $h, summary: $o.summary, findings: $o.findings}' > verdict.json
+     run: jq -n --argjson o "$OUTPUT" --arg h "$HEAD_SHA" '{verdict: $o.verdict, head_sha: $h, summary: $o.summary, findings: $o.findings}' > "$RUNNER_TEMP/verdict.json"
    ```
 
 3. Upload it:
 
    ```yaml
    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-     if: hashFiles('verdict.json') != ''
+     if: steps.verdict.outcome == 'success'
      with:
        name: agent-review-verdict
-       path: verdict.json
+       path: ${{ runner.temp }}/verdict.json
        retention-days: 5
    ```
 
 Then add [caller.yaml](caller.yaml) as `.github/workflows/agent-review.yaml`. The verdict is untrusted: the job that reads
-it checks the commit, the tier and the size itself.
+it checks the commit and the tier itself.
 
 Not run: `structured_output` exists in `anthropics/claude-code-action` at the pinned commit (`action.yml`), but
 this change was not exercised with a model. The sandbox used a stand-in review that writes the same file.
