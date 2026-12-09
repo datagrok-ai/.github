@@ -1,452 +1,84 @@
 #!/usr/bin/env node
 'use strict';
-// Risk tier resolver: RISK.yaml + changed paths -> decision (JSON). See README.md.
+// Risk tier of a change: RISK.yaml of the base branch + changed paths -> {tier, agent_merge_allowed, reasons}. See README.md.
 
 const fs = require('fs');
-const path = require('path');
+const {matchesGlob} = require('path');
 
-const SCHEMA = 1;
-const TOP_TIER = 3;
-const REVIEWS = ['agent', 'human_or_agent', 'human']; // weakest to strictest
-// Always tier 3: they decide the tier.
-const PROTECTED = ['.github/**', 'RISK.yaml'];
-const OWNER = /^@[A-Za-z0-9][A-Za-z0-9-]*(\/[A-Za-z0-9._-]+)?$/;
-const TOP_KEYS = ['version', 'rules', 'samples'];
-const RULE_KEYS = ['path', 'tier', 'owner', 'review', 'agent_merge', 'note', 'owner_note'];
-const SAMPLE_KEYS = ['path', 'min_tier', 'agent_merge', 'note'];
-const LIMITS = {bytes: 1 << 20, rules: 2000, samples: 500, pattern: 256};
-// Control/format chars, line separators, broken UTF-8.
+const LINKS = new Set(['120000', '160000']); // symlink, submodule
+// Control and format characters, line separators, broken UTF-8.
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}�]/u;
-const LINK_MODES = {'120000': 'symlink', '160000': 'submodule'};
+const isUnsafePath = (p) => typeof p !== 'string' || UNSAFE.test(p) || p.split('/').some((s) => ['', '.', '..'].includes(s));
+// Node's glob lets `*` and `**` skip names that start with a dot: hide those dots on both sides (\x01 is unsafe in a path).
+const undot = (s) => s.replace(/(^|[/{,])\./g, '$1\x01');
 
-function loadTiers(file) {
-  return JSON.parse(fs.readFileSync(file || path.join(__dirname, 'tiers.json'), 'utf8'));
-}
-
-const isUnsafePath = (file) => UNSAFE.test(file) || file.split('/').some((s) => s === '' || s === '.' || s === '..');
-
-// `*` stays in a segment, `**` spans segments; a trailing `**` needs at least one (ONE, ANY).
-const ANY = Symbol('**');
-const ONE = Symbol('one segment');
-function compileGlob(glob) {
-  if (typeof glob !== 'string' || glob === '' || glob.length > LIMITS.pattern || /[\\?\[\]{}!]/.test(glob) ||
-      UNSAFE.test(glob) || /^\/|\/$|\/\//.test(glob))
-    throw new Error(`bad path pattern ${JSON.stringify(glob)}`);
-  const segments = glob.split('/');
-  if (segments.includes('**') && segments.every((s) => /^\*+$/.test(s)))
-    throw new Error(`pattern ${JSON.stringify(glob)} matches everything: classify each top-level area`);
-  const compiled = [];
-  segments.forEach((segment, i) => {
-    if (segment !== '**' && segment.includes('**'))
-      throw new Error(`bad path pattern ${JSON.stringify(glob)}: ** must be a whole segment`);
-    if (segment !== '**')
-      compiled.push(segment);
-    else if (i === segments.length - 1)
-      compiled.push(ONE, ANY);
-    else if (compiled[compiled.length - 1] !== ANY)
-      compiled.push(ANY);
-  });
-  return compiled;
-}
-
-// Linear-time wildcard matching, no regular expressions.
-function matchSegment(pattern, text) {
-  if (!pattern.includes('*'))
-    return pattern === text;
-  let p = 0, t = 0, star = -1, mark = 0;
-  while (t < text.length) {
-    if (p < pattern.length && pattern[p] !== '*' && pattern[p] === text[t]) {
-      p++; t++;
-    } else if (p < pattern.length && pattern[p] === '*') {
-      star = p++; mark = t;
-    } else if (star >= 0) {
-      p = star + 1; t = ++mark;
-    } else
-      return false;
-  }
-  while (pattern[p] === '*')
-    p++;
-  return p === pattern.length;
-}
-
-function matchGlob(compiled, file) {
-  const parts = file.split('/');
-  let p = 0, t = 0, star = -1, mark = 0;
-  while (t < parts.length) {
-    if (p < compiled.length && compiled[p] !== ANY && (compiled[p] === ONE || matchSegment(compiled[p], parts[t]))) {
-      p++; t++;
-    } else if (p < compiled.length && compiled[p] === ANY) {
-      star = p++; mark = t;
-    } else if (star >= 0) {
-      p = star + 1; t = ++mark;
-    } else
-      return false;
-  }
-  while (compiled[p] === ANY)
-    p++;
-  return p === compiled.length;
-}
-
-function globToRegExp(glob) {
-  const compiled = compileGlob(glob);
-  return {test: (file) => matchGlob(compiled, file)};
-}
-
-// JSON.parse silently keeps the last of two equal keys.
-function duplicateKey(json) {
-  const stack = [];
-  for (let i = 0; i < json.length; i++) {
-    const c = json[i];
-    const top = stack[stack.length - 1];
-    if (c === '{')
-      stack.push({keys: new Set(), key: true});
-    else if (c === '[')
-      stack.push(null);
-    else if (c === '}' || c === ']')
-      stack.pop();
-    else if (c === ',' && top)
-      top.key = true;
-    else if (c === '"') {
-      let end = i + 1;
-      while (json[end] !== '"')
-        end += json[end] === '\\' ? 2 : 1;
-      if (top && top.key) {
-        const key = JSON.parse(json.slice(i, end + 1));
-        if (top.keys.has(key))
-          return key;
-        top.keys.add(key);
-        top.key = false;
-      }
-      i = end;
-    }
-  }
-  return null;
-}
-
-function check(object, at, keys) {
-  if (object === null || typeof object !== 'object' || Array.isArray(object))
-    throw new Error(`${at} must be an object`);
-  const unknown = Object.keys(object).filter((k) => !keys.includes(k));
-  if (unknown.length)
-    throw new Error(`${at}: unknown key ${unknown[0]}`);
-}
-
-// RISK.yaml: JSON plus whole-line `#` comments.
-function parseRisk(text, tiers) {
+// RISK.yaml: one `"glob": tier` per line, `#` comments.
+function parseRisk(text) {
   if (typeof text !== 'string')
-    throw new Error('RISK.yaml is missing');
-  if (text.length > LIMITS.bytes)
-    throw new Error('RISK.yaml is too large');
-  const json = text.replace(/^﻿/, '').split('\n').map((line) => /^\s*#/.test(line) ? '' : line).join('\n');
-  let doc;
-  try {
-    doc = JSON.parse(json);
-  } catch (e) {
-    throw new Error(`RISK.yaml is not valid JSON: ${e.message}`);
-  }
-  const repeated = duplicateKey(json);
-  if (repeated !== null)
-    throw new Error(`key ${JSON.stringify(repeated)} is repeated in one object`);
-  check(doc, 'RISK.yaml', TOP_KEYS);
-  if (doc.version !== SCHEMA)
-    throw new Error(`version must be ${SCHEMA}`);
-  if (!Array.isArray(doc.rules) || doc.rules.length === 0 || doc.rules.length > LIMITS.rules)
-    throw new Error(`rules must be a list of 1 to ${LIMITS.rules}`);
+    throw new Error('no RISK.yaml');
+  const rules = [];
   const seen = new Set();
-  const rules = doc.rules.map((rule, i) => {
-    const at = `rule ${i + 1}`;
-    check(rule, at, RULE_KEYS);
-    let glob;
-    try {
-      glob = compileGlob(rule.path);
-    } catch (e) {
-      throw new Error(`${at}: ${e.message}`);
-    }
-    if (seen.has(rule.path))
-      throw new Error(`${at}: pattern ${rule.path} is repeated`);
-    seen.add(rule.path);
-    const tier = rule.tier === undefined ? null : tiers[rule.tier];
-    if (rule.tier === undefined && rule.owner === undefined)
-      throw new Error(`${at}: needs a tier, an owner or both`);
-    if (rule.tier !== undefined && (!Number.isInteger(rule.tier) || !tier))
-      throw new Error(`${at}: tier must be one of ${Object.keys(tiers).join(', ')}`);
-    if (rule.owner !== undefined && (typeof rule.owner !== 'string' || !OWNER.test(rule.owner)))
-      throw new Error(`${at}: owner must be @login or @org/team`);
-    if ((rule.review !== undefined || rule.agent_merge !== undefined) && !tier)
-      throw new Error(`${at}: review and agent_merge go with a tier`);
-    if (rule.review !== undefined && REVIEWS.indexOf(rule.review) < REVIEWS.indexOf(tier.review))
-      throw new Error(`${at}: review must be ${REVIEWS.slice(REVIEWS.indexOf(tier.review)).join(' or ')}`);
-    if (rule.agent_merge !== undefined && rule.agent_merge !== false)
-      throw new Error(`${at}: agent_merge can only be false`);
-    if (rule.note !== undefined && typeof rule.note !== 'string')
-      throw new Error(`${at}: note must be text`);
-    if (rule.owner_note !== undefined && (typeof rule.owner_note !== 'string' || rule.owner_note.trim() === '' || rule.owner === undefined))
-      throw new Error(`${at}: owner_note must be text and goes with an owner`);
-    const first = rule.path.split('/')[0];
-    return {
-      index: i + 1, pattern: rule.path, glob, regexp: {test: (file) => matchGlob(glob, file)},
-      refines: first.includes('*') && rule.path.includes('/'),
-      tier: tier ? rule.tier : null, owner: rule.owner || null, note: rule.note || null, owner_note: rule.owner_note || null,
-      review: tier && (rule.review || tier.review), agent_merge: tier && (rule.agent_merge === false ? false : tier.agent_merge),
-    };
+  text.split('\n').forEach((line, i) => {
+    const m = /^"([^"\\]+)": ([0-3])\s*(#.*)?$/.exec(line.replace(/\r$/, ''));
+    if (m && !UNSAFE.test(m[1]) && !seen.has(m[1]))
+      rules.push({glob: undot(m[1]), tier: Number(m[2])}), seen.add(m[1]);
+    else if (!/^\s*(#.*)?$/.test(line))
+      throw new Error(`RISK.yaml line ${i + 1} is not a new "glob": 0-3`);
   });
-  if (doc.samples !== undefined && (!Array.isArray(doc.samples) || doc.samples.length > LIMITS.samples))
-    throw new Error(`samples must be a list of at most ${LIMITS.samples}`);
-  (doc.samples || []).forEach((sample, i) => {
-    const at = `sample ${i + 1}`;
-    check(sample, at, SAMPLE_KEYS);
-    if (typeof sample.path !== 'string' || sample.path === '' || isUnsafePath(sample.path))
-      throw new Error(`${at}: path must be a path`);
-    if (!Number.isInteger(sample.min_tier) || !tiers[sample.min_tier])
-      throw new Error(`${at}: min_tier must be one of ${Object.keys(tiers).join(', ')}`);
-    if (sample.agent_merge !== undefined && sample.agent_merge !== false)
-      throw new Error(`${at}: agent_merge can only be false`);
-    if (sample.note !== undefined && typeof sample.note !== 'string')
-      throw new Error(`${at}: note must be text`);
-    const m = matchPath(rules, tiers, sample.path);
-    if (m.tier < sample.min_tier)
-      throw new Error(`${at}: ${sample.path} is tier ${m.tier} by rule ${m.rule} (${m.pattern}), must be at least ${sample.min_tier}`);
-    if (sample.agent_merge === false && m.agent_merge)
-      throw new Error(`${at}: ${sample.path} may be merged by an agent by rule ${m.rule} (${m.pattern}), must not`);
-  });
+  if (rules.length === 0)
+    throw new Error('RISK.yaml has no rules');
   return rules;
 }
 
-const protectedGlobs = PROTECTED.map(compileGlob);
-
-class BudgetError extends Error {}
-let ticks = 0;
-
-// Last matching rule wins, for tier and owner separately; anything unclassified is tier 3.
-function matchPath(rules, tiers, file, options = {}) {
-  const top = tiers[TOP_TIER];
-  const forced = (fallback, m = {}) => ({tier: TOP_TIER, owner: m.owner || null, pattern: m.pattern || null,
-    rule: m.rule || null, floor: false, fallback, review: top.review, agent_merge: false});
-  if (isUnsafePath(file))
-    return forced('unsafe-path');
-  let rule = null;
-  let owner = null;
-  let anchored = false;
-  for (const candidate of rules) {
-    if (options.deadline && (++ticks & 127) === 0 && Date.now() > options.deadline)
-      throw new BudgetError('time budget exceeded');
-    if (!matchGlob(candidate.glob, file))
-      continue;
-    anchored = anchored || !candidate.refines;
-    if (candidate.tier !== null)
-      rule = candidate;
-    if (candidate.owner !== null)
-      owner = candidate.owner;
-  }
-  if (!rule || !anchored)
-    return forced('unclassified-paths', {owner});
-  const matched = {owner, pattern: rule.pattern, rule: rule.index};
-  if (!owner)
-    return forced('no-owner', matched);
-  if (LINK_MODES[options.mode])
-    return forced('link-changed', matched);
-  const floor = rule.tier < TOP_TIER && protectedGlobs.some((g) => matchGlob(g, file));
-  return {
-    ...matched, tier: floor ? TOP_TIER : rule.tier, floor, fallback: null,
-    review: floor ? top.review : rule.review, agent_merge: floor ? false : rule.agent_merge,
-  };
+// [tier, reason]: the last matching rule wins; an unsafe path, a link or submodule, an unmatched path are tier 3.
+function tierOf(rules, {path, mode}) {
+  if (isUnsafePath(path))
+    return [3, 'unsafe-path'];
+  if (LINKS.has(mode))
+    return [3, 'link-changed'];
+  const rule = rules.findLast((r) => matchesGlob(undot(path), r.glob));
+  return rule ? [rule.tier, null] : [3, 'unclassified-path'];
 }
 
-// changes: paths or {path, change, mode}; options: incomplete, fallback[], block[] (no agent merge), deadline.
-function resolve(riskText, tiers, changes, options = {}) {
-  const reasons = [];
-  let rules = [];
+// changes: [{path, mode}], mode from either side when one is a link. The highest tier wins; tiers 0 and 1 into the default branch are agent-mergeable.
+function decide(riskText, changes, {baseIsDefault = true, complete = true} = {}) {
+  const reasons = new Set();
+  let tier = 0;
   try {
-    rules = parseRisk(riskText, tiers);
+    const rules = parseRisk(riskText);
+    for (const change of changes) {
+      const [t, reason] = tierOf(rules, change);
+      tier = Math.max(tier, t);
+      if (reason)
+        reasons.add(reason);
+    }
   } catch (e) {
-    reasons.push(`risk-file-invalid: ${e.message}`);
+    tier = 3;
+    reasons.add(`risk-file-invalid: ${e.message}`);
   }
-  if (options.incomplete)
-    reasons.push('changed-paths-incomplete');
-  reasons.push(...(options.fallback || []));
-  // A path listed twice (file -> link) keeps the stricter answer.
-  const byPath = new Map();
-  const paths = [];
-  for (const entry of changes) {
-    const change = typeof entry === 'string' ? {path: entry} : entry;
-    if (typeof change.path !== 'string' || change.path === '')
-      continue;
-    const m = matchPath(rules, tiers, change.path, {mode: change.mode, deadline: options.deadline});
-    const p = {path: change.path, change: change.change || 'modified', tier: m.tier, owner: m.owner,
-      pattern: m.pattern, rule: m.rule, floor: m.floor, fallback: m.fallback, review: m.review, agent_merge: m.agent_merge};
-    const earlier = byPath.get(change.path);
-    if (!earlier) {
-      byPath.set(change.path, p);
-      paths.push(p);
-    } else {
-      const change2 = earlier.change === p.change ? p.change : 'modified';
-      if (p.tier > earlier.tier || (p.tier === earlier.tier && p.fallback && !earlier.fallback))
-        Object.assign(earlier, p);
-      earlier.change = change2;
-      earlier.agent_merge = earlier.agent_merge && p.agent_merge;
-    }
-  }
-  const unclassified = paths.filter((p) => p.fallback === 'unclassified-paths').map((p) => p.path);
-  if (!reasons.some((r) => r.startsWith('risk-file-invalid'))) {
-    for (const reason of ['unsafe-path', 'unclassified-paths', 'no-owner', 'link-changed']) {
-      if (paths.some((p) => p.fallback === reason))
-        reasons.push(reason);
-    }
-  }
-  const fallback = reasons.length > 0;
-  const block = [...(options.block || [])];
-  if (paths.length === 0)
-    block.push('no-changes');
-  const tier = fallback ? TOP_TIER : paths.reduce((max, p) => Math.max(max, p.tier), 0);
-  const counts = {};
-  for (const p of paths)
-    counts[p.tier] = (counts[p.tier] || 0) + 1;
-  const review = fallback ? tiers[TOP_TIER].review
-    : paths.reduce((max, p) => REVIEWS.indexOf(p.review) > REVIEWS.indexOf(max) ? p.review : max, tiers[tier].review);
-  const owners = [...new Set(paths.slice().sort((a, b) => b.tier - a.tier).map((p) => p.owner).filter(Boolean))];
-  return {
-    schema: SCHEMA,
-    status: fallback ? 'fallback' : 'ok',
-    reasons: [...reasons, ...block],
-    tier,
-    required_review: review,
-    risk_note_required: tiers[tier].risk_note,
-    agent_implement_allowed: tiers[tier].agent_implement,
-    agent_merge_allowed: !fallback && block.length === 0 && tiers[tier].agent_merge && paths.every((p) => p.agent_merge),
-    owners,
-    tiers: counts,
-    unclassified,
-    paths: paths.map(({review: _r, agent_merge: _m, ...p}) => p),
-  };
+  if (!complete)
+    tier = 3, reasons.add('changed-paths-incomplete');
+  if (changes.length === 0)
+    reasons.add('no-changes');
+  if (!baseIsDefault)
+    reasons.add('base-not-default');
+  return {tier, agent_merge_allowed: tier <= 1 && reasons.size === 0, reasons: [...reasons]};
 }
 
-// Paths that fall back to tier 3. Throws when RISK.yaml is invalid.
-function coverage(riskText, tiers, files, options = {}) {
-  const rules = parseRisk(riskText, tiers);
-  return files.filter((f) => f !== '' && matchPath(rules, tiers, f, {deadline: options.deadline}).fallback !== null);
+// Pull request files (REST) and trees (path -> mode) -> changes; a renamed file counts at both paths.
+function changesOf(files, headTree, baseTree) {
+  const mode = (p) => [headTree, baseTree].map((t) => t && t.get(p)).find((m) => LINKS.has(m));
+  return files.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean).map((path) => ({path, mode: mode(path)})));
 }
 
-// Owner rules, last first, for first-match readers.
-function ownerRules(riskText, tiers) {
-  return parseRisk(riskText, tiers).filter((r) => r.owner !== null).reverse()
-    .map((r) => ({pattern: r.pattern, owner: r.owner, note: r.note, owner_note: r.owner_note}));
+module.exports = {decide, changesOf, parseRisk, tierOf, isUnsafePath};
+
+// `git ls-files -s -z | node resolve.js [RISK.yaml]`: the tier of each path, then the decision.
+if (require.main === module) {
+  const rules = parseRisk(fs.readFileSync(process.argv[2] || 'RISK.yaml', 'utf8'));
+  const changes = fs.readFileSync(0, 'utf8').split('\0').filter(Boolean).map((r) => /^(\d{6}) \S+ \d\t([\s\S]*)$/.exec(r))
+    .map(([, mode, path]) => ({path, mode}));
+  for (const c of changes)
+    console.log(`${tierOf(rules, c).join('\t')}\t${JSON.stringify(c.path)}`);
+  console.log(JSON.stringify(decide(fs.readFileSync(process.argv[2] || 'RISK.yaml', 'utf8'), changes)));
 }
-
-function ownersOf(riskText, tiers, files) {
-  const rules = parseRisk(riskText, tiers);
-  return files.map((file) => {
-    const rule = rules.filter((r) => r.owner !== null && matchGlob(r.glob, file)).pop();
-    return {path: file, owner: rule ? rule.owner : null, pattern: rule ? rule.pattern : null, owner_note: rule ? rule.owner_note : null};
-  });
-}
-
-// The tier ticked in the PR description; null unless exactly one.
-function declaredTier(body) {
-  const lines = String(body || '').replace(/<!--[\s\S]*?(-->|$)/g, '').replace(/\r/g, '').split('\n');
-  const ticked = [];
-  let inGroup = false;
-  let boxes = 0;
-  for (const line of lines) {
-    if (/^\*\*Risk tier\*\*/.test(line)) {
-      inGroup = true;
-      boxes = 0;
-    } else if (inGroup && /^\s*[-*] \[[ xX]\]/.test(line)) {
-      boxes++;
-      if (/^\s*[-*] \[[xX]\]/.test(line))
-        ticked.push(line.replace(/^\s*[-*] \[[xX]\]\s*/, ''));
-    } else if (!/^\s*$/.test(line) || boxes > 0)
-      inGroup = false;
-  }
-  return ticked.length === 1 && /^[0-3]\b/.test(ticked[0]) ? Number(ticked[0][0]) : null;
-}
-
-function readChanges(file, args) {
-  const text = fs.readFileSync(file === '-' ? 0 : file, 'utf8');
-  const nul = args.z || args.raw;
-  const records = text.split(nul ? '\0' : '\n').map((s) => nul ? s : s.replace(/\r$/, '')).filter((s) => s !== '');
-  if (args.raw) {
-    const changes = [];
-    for (let i = 0; i < records.length; i++) {
-      const meta = /^:(\d{6}) (\d{6}) \S+ \S+ ([A-Z])\d*$/.exec(records[i]);
-      if (!meta)
-        throw new Error(`not a git diff --raw -z record: ${JSON.stringify(records[i].slice(0, 80))}`);
-      const [, oldMode, newMode, status] = meta;
-      if (status === 'R' || status === 'C') {
-        changes.push({path: records[++i], change: status === 'R' ? 'renamed-from' : 'copied-from', mode: oldMode});
-        changes.push({path: records[++i], change: status === 'R' ? 'renamed' : 'added', mode: newMode});
-      } else {
-        // A link on either side counts.
-        const mode = LINK_MODES[newMode] ? newMode : LINK_MODES[oldMode] ? oldMode : newMode;
-        changes.push({path: records[++i], change: {A: 'added', D: 'removed'}[status] || 'modified', mode});
-      }
-    }
-    return changes;
-  }
-  if (args.s) {
-    return records.map((record) => {
-      const meta = /^(\d{6}) \S+ \d\t([\s\S]+)$/.exec(record);
-      if (!meta)
-        throw new Error(`not a git ls-files -s record: ${JSON.stringify(record.slice(0, 80))}`);
-      return {path: meta[2], mode: meta[1]};
-    });
-  }
-  return records.map((p) => ({path: p}));
-}
-
-const USAGE = 'Usage: resolve.js [--coverage] [--risk RISK.yaml] [--tiers tiers.json] [--paths FILE|-] [-z] [-s] [--raw] [--allow-empty]\n' +
-  'Paths: one per line, or NUL-separated with -z (git diff --name-only -z, git ls-files -z).\n' +
-  '  -s: git ls-files -s records, --raw: git diff --raw -z records; both carry the file mode, which shows links.\n' +
-  'Default: prints the decision as JSON, exit 0. --coverage: lists unclassified paths, exit 1 if there are any.\n' +
-  'No paths at all is an error (exit 1) unless --allow-empty: an empty list is usually a command that failed upstream.';
-
-function main(argv) {
-  const args = {risk: 'RISK.yaml', paths: '-'};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (['--coverage', '-z', '-s', '--raw', '--allow-empty'].includes(a))
-      args[a.replace(/^-+/, '')] = true;
-    else if (['--risk', '--tiers', '--paths'].includes(a) && i + 1 < argv.length)
-      args[a.slice(2)] = argv[++i];
-    else {
-      console.error(USAGE);
-      return 2;
-    }
-  }
-  const tiers = loadTiers(args.tiers);
-  const riskText = fs.existsSync(args.risk) ? fs.readFileSync(args.risk, 'utf8') : undefined;
-  let changes;
-  try {
-    changes = readChanges(args.paths, args);
-  } catch (e) {
-    console.error(e.message);
-    return 2;
-  }
-  if (changes.length === 0 && !args['allow-empty']) {
-    console.error('No paths given. Pass --allow-empty if that is expected.');
-    return 1;
-  }
-  if (!args.coverage) {
-    console.log(JSON.stringify(resolve(riskText, tiers, changes), null, 2));
-    return 0;
-  }
-  let missing;
-  try {
-    missing = coverage(riskText, tiers, changes.map((c) => c.path));
-  } catch (e) {
-    console.error(e.message);
-    return 1;
-  }
-  for (const p of missing)
-    console.log(p);
-  const links = changes.filter((c) => LINK_MODES[c.mode]);
-  if (links.length)
-    console.error(`${links.length} links (tier 3 when changed): ${links.slice(0, 20).map((c) => JSON.stringify(c.path)).join(', ')}`);
-  console.error(`${missing.length} of ${changes.length} paths unclassified`);
-  return missing.length ? 1 : 0;
-}
-
-module.exports = {SCHEMA, PROTECTED, LIMITS, LINK_MODES, BudgetError, loadTiers, compileGlob, matchGlob, globToRegExp, isUnsafePath,
-  parseRisk, matchPath, resolve, coverage, ownerRules, ownersOf, declaredTier};
-
-if (require.main === module)
-  process.exitCode = main(process.argv.slice(2));
