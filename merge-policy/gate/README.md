@@ -239,6 +239,10 @@ that names a dependency must not start before it.
      start no run;
    - `.github/workflows/agent-review.yaml` with `workflows:` naming the review workflow (Claude), and the change
      of the Claude workflow in [examples/claude-verdict.md](examples/claude-verdict.md) that uploads the verdict.
+   On `public`, the caller uses `workflow_run` only (ping on `pull_request`): `pull_request_target` on a public
+   repository ends in `startup_failure` unless an org Actions policy allows it (measured in
+   sdlc-sandbox-public, runs 48287926444 and 48288066779), and `public` has no such policy. Keep it that way, or
+   **User** adds that policy first.
    Read the reports for a few weeks.
 8. Switch the caller to `enforce` (on the default branch) while the ruleset does not yet require the status:
    the `merge-policy` status starts to appear, nothing is blocked by it yet.
@@ -266,7 +270,7 @@ What an agent with the author App's rights (contents write, pull requests write)
 | Post a fake `merge-policy` status | ruleset pins the status to the policy App; `eligible.js` and the audit accept it only from `status_app` | stand-in only (#14): needs the App |
 | Approve its own pull request | GitHub refuses; the gate ignores the author, commit authors and committers | sandbox #5, #6 |
 | Approve with the workflow token | not the reviewer App; the setting must be off (step 6) | unit test; setting reasoned |
-| Approve through another installed App with PR write (`claude`, `chatgpt-codex-connector`, `atlassian`, ...) | only `reviewer_app` counts, by id and login | unit test |
+| Approve through another installed App with PR write (`claude`, `chatgpt-codex-connector`, `atlassian`, `exalate-issue-sync`, `board-genius-sync`) | only `reviewer_app` counts, by id and login | unit test |
 | Push after the approval | status keyed to the head commit; dismiss stale; approval of the last push | sandbox #1 |
 | Dismiss a human's request for changes (the agent App has pull requests write) | the gate reads who dismissed it from the timeline; only a human with write access who did not write the pull request lifts it | unit test; live: a dismissal re-runs the gate, which reads the timeline (sandbox `fx-*`) |
 | Approve a large change through the reviewer App | `agent_approval` caps are applied by the gate, not only by the reviewer workflow | unit test |
