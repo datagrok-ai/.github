@@ -17,6 +17,10 @@
 **Touches** <!-- tick any -->
 - [ ] JS API
 - [ ] UI, with a screenshot or video below
+- [ ] Server API or database schema
+- [ ] Security or authentication
+- [ ] Build, CI or infrastructure
+- [ ] Other: <!-- what -->
 
 **Author** <!-- tick one -->
 - [ ] Human
