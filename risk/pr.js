@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// GitHub Actions side of the risk tier report, run by .github/workflows/risk-tier.yaml on a pull request.
-// Resolves the tier of the changed paths against RISK.yaml of the base branch, writes risk-tier.json, the job
-// summary and one maintained comment.
-// Everything of the pull request is read through the API as data; none of its code is checked out or run.
+// Risk tier report for a pull request; reads the PR only through the API, never runs its code.
 
 const fs = require('fs');
 const {resolve, coverage, declaredTier, loadTiers, BudgetError, LINK_MODES} = require('./resolve.js');
@@ -11,7 +8,6 @@ const {resolve, coverage, declaredTier, loadTiers, BudgetError, LINK_MODES} = re
 const MARKER = '<!-- datagrok-risk-tier -->';
 const RISK_FILE = 'RISK.yaml';
 const REVIEW_TEXT = {agent: 'a second agent', human_or_agent: 'a human or a second agent', human: 'a human'};
-// The whole report, and the check of the RISK.yaml a pull request proposes, each stop after this long.
 const BUDGET_MS = 30000;
 const PROPOSED_BUDGET_MS = 5000;
 const api = process.env.GITHUB_API_URL || 'https://api.github.com';
@@ -49,13 +45,13 @@ async function pages(url, limit = 30) {
 
 const riskAt = (sha) => gh(`contents/${RISK_FILE}?ref=${sha}`, {raw: true, optional: true});
 
-// Path -> file mode for every file of a commit, or null when GitHub truncates the tree.
+// Path -> file mode, or null when the tree is truncated.
 async function treeAt(sha) {
   const tree = await gh(`git/trees/${sha}?recursive=1`);
   return tree.truncated ? null : new Map(tree.tree.filter((e) => e.type !== 'tree').map((e) => [e.path, e.mode]));
 }
 
-// Text that came from the pull request, made inert for Markdown: no formatting, no mentions, no HTML, one line.
+// PR text made inert for Markdown.
 const inert = (text) => String(text).replace(/[`|<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, '?').slice(0, 200);
 const code = (text) => '`' + inert(text) + '`';
 const short = (sha) => String(sha).slice(0, 7);
@@ -117,8 +113,7 @@ function render(d) {
   return lines.join('\n') + '\n';
 }
 
-// The RISK.yaml a pull request proposes: valid or not, and what it leaves unclassified. `valid` stays null when
-// the check itself could not run: that is not the file's fault.
+// `valid` stays null when the check could not run.
 async function checkProposed(sha, tree, tiers) {
   const proposed = {valid: null, error: null, unclassified_count: null, unclassified: []};
   let text;
@@ -146,9 +141,7 @@ async function checkProposed(sha, tree, tiers) {
   return proposed;
 }
 
-// The files of a pull request, as the API lists them, -> changes with file modes, and the number of distinct
-// files. A file that changes type (a file into a link) is listed twice, `removed` then `added`, and counts once.
-// The mode is looked up in both trees, as `git diff --raw` gives both: a link on either side counts.
+// A link in either tree counts; a path listed twice counts once.
 function changesOf(files, headTree, baseTree) {
   const modeOf = (file) => {
     const modes = [headTree && headTree.get(file), baseTree && baseTree.get(file)];
@@ -171,22 +164,18 @@ async function pullRequest(event, tiers) {
   const riskSha = base.object.sha;
   const riskText = await riskAt(riskSha);
   const files = await pages(`pulls/${number}/files`);
-  // File modes show symbolic links and submodules; the list of files does not carry them.
   const headTree = await treeAt(pr.head.sha);
   const baseTree = await treeAt(pr.base.sha);
   const {changes, count} = changesOf(files, headTree, baseTree);
-  // The decision is for the head and the base it was computed from: if either moved meanwhile, there is none.
   const now = await gh(`pulls/${number}`);
   const fallback = [];
   if (now.head.sha !== pr.head.sha || now.base.sha !== pr.base.sha || now.base.ref !== pr.base.ref)
     fallback.push('inputs-changed');
   if (!headTree || !baseTree)
     fallback.push('file-modes-unknown');
-  // The API lists at most 3000 files.
   const incomplete = count !== pr.changed_files;
   const defaultBranch = pr.base.repo.default_branch;
   const baseIsDefault = pr.base.ref === defaultBranch;
-  // A branch other than the default one can carry any RISK.yaml: whoever can push a branch can write it.
   const decision = resolve(riskText, tiers, changes, {incomplete, fallback, deadline, block: baseIsDefault ? [] : ['base-not-default']});
   decision.base_is_default = baseIsDefault;
   decision.declared_tier = declaredTier(pr.body);
@@ -218,7 +207,7 @@ async function pullRequest(event, tiers) {
     else
       await gh(`issues/${number}/comments`, {method: 'POST', body: {body}});
   } catch (e) {
-    // A read-only token (pull request from a fork or from Dependabot): the summary and the artifact still carry the report.
+    // Read-only token (fork, Dependabot).
     console.log(`::notice title=Risk tier::Comment not written (${e.message}); the report is in the job summary`);
   }
 }
@@ -233,8 +222,7 @@ async function main() {
   try {
     await pullRequest(event, tiers);
   } catch (e) {
-    // Report only: an error here must not turn the pull request red. Nothing is written to the outputs, the
-    // workflow gives tier 3 for them and rewrites the comment: no decision means tier 3.
+    // Report only: no outputs means tier 3.
     console.log(`::warning title=Risk tier::Not computed: ${String(e.message).replace(/[\r\n]/g, ' ')}`);
     fs.rmSync('risk-tier.json', {force: true});
   }

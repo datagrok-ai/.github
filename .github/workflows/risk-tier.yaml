@@ -1,12 +1,4 @@
-# Risk tier of a pull request, from the paths it changes and RISK.yaml of the base branch. Report only:
-# a job summary, one comment kept up to date, the decision as the `risk-tier-<head sha>` artifact and as outputs.
-# On a push it checks that RISK.yaml classifies every path of the repository, and fails if not.
-# Nothing of the pull request is checked out or run: its file list and description are read through the
-# API, RISK.yaml comes from the base branch and the resolver from this repository (risk/, see its README).
-# A repository turns it on with one job, on `pull_request_target` and on a push to its default branch:
-#   uses: datagrok-ai/.github/.github/workflows/risk-tier.yaml@main
-#   permissions: {contents: read, pull-requests: write}
-# Keep it safe for `pull_request_target`: no checkout of the pull request, no `${{ }}` of its text in a `run:`.
+# Risk tier report (risk/README.md). Safe for pull_request_target: never check out the PR or put its text in `run:`.
 name: Risk tier
 on:
   workflow_call:
@@ -41,7 +33,6 @@ concurrency:
 jobs:
   risk:
     name: Risk tier
-    # An edit of a closed pull request changes nothing that matters.
     if: ${{ !github.event.pull_request || github.event.pull_request.state == 'open' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 6
@@ -51,7 +42,7 @@ jobs:
     defaults:
       run:
         shell: bash # with pipefail
-    # No decision means tier 3: every way out of the job that did not compute one gives these.
+    # No decision means tier 3.
     outputs:
       tier: ${{ steps.report.outputs.tier || '3' }}
       agent_merge_allowed: ${{ steps.report.outputs.agent_merge_allowed || 'false' }}
@@ -61,7 +52,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      # Rewrites the comment of an earlier run, which is about an earlier commit. $1 = create: writes one if there is none.
+      # $1 = create: post a comment if there is none.
       NOT_COMPUTED: |
         marker='<!-- datagrok-risk-tier -->'
         body="$marker
@@ -97,8 +88,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # Report only: without the resolver (a wrong `ref`, or before it reaches `main`) there is no decision,
-          # and no red check. The outputs then say tier 3 and the last step says so in the comment.
           if [[ ! -f risk/pr.js ]]; then
             echo "::warning title=Risk tier::No resolver at this ref of datagrok-ai/.github: nothing computed, treated as tier 3"
             exit 0
@@ -116,7 +105,7 @@ jobs:
         if: ${{ always() && github.event.pull_request && steps.report.outputs.computed != 'true' }}
         run: bash -c "$NOT_COMPUTED" -- create || echo "::notice title=Risk tier::Comment not rewritten"
 
-      # Push to the default branch: RISK.yaml must classify every path, and agree with the package manifests.
+      # Push: every path classified, owners agree with manifests.
       - name: Get the file list and the manifests
         if: ${{ !github.event.pull_request }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
