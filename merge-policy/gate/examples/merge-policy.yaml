@@ -4,7 +4,7 @@ on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft, closed]
   push:
-    branches: [master]        # the default branch: a new RISK.yaml or policy re-decides every open pull request
+    branches: [master]        # your default branch: a new RISK.yaml or policy re-decides the passing open pull requests
     paths: [RISK.yaml, .github/merge-policy.json]
   workflow_run:
     # The ping carries reviews; also list every workflow whose checks the policy file requires.

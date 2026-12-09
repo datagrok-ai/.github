@@ -19,10 +19,16 @@ async function targets(c, name, event, manual) {
   }
   if (event.pull_request)
     return [{number: event.pull_request.number, expected: event.pull_request.head.sha}];
-  // A push of RISK.yaml or the policy file: every open pull request into the default branch, one after another.
+  // A push of RISK.yaml or the policy file can only revoke passes: re-decide the open pull requests whose head passes.
   if (name === 'push') {
     const open = await c.pages(`pulls?state=open&base=${encodeURIComponent(event.repository.default_branch)}`);
-    return open.items.map((p) => ({number: p.number, expected: p.head.sha}));
+    const out = [];
+    for (const p of open.items) {
+      const last = (await c.gh(`commits/${p.head.sha}/statuses?per_page=100`)).find((s) => /^merge-policy( \(report\))?$/.test(s.context));
+      if (last && last.state === 'success' && (last.context === 'merge-policy' || /^report only: would pass/.test(last.description)))
+        out.push({number: p.number, expected: p.head.sha});
+    }
+    return out;
   }
   const run = event.workflow_run;
   if (!run || !/^[0-9a-f]{40}$/.test(String(run.head_sha)))

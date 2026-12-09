@@ -19,14 +19,14 @@ requires that status from the policy App. Nothing is active until a repository a
 - Base must be the default branch; drafts, failed API reads, incomplete lists and unnamed commit authors block.
 - `merge-policy/agent-merge` passes when the pull request is mergeable, its tier allows agent merge (tier 0),
   the author is in `agent_authors`, it is not a fork, and the kill switch is on. Agents run
-  [eligible.js](eligible.js) with `MERGE_POLICY_AGENT_MERGE: ${{ vars.MERGE_POLICY_AGENT_MERGE }}`, then
+  [eligible.js](eligible.js) (it reads the kill switch variable itself), then
   `gh pr merge --auto --match-head-commit <sha>`.
 - [verdict.js](verdict.js) turns the review run's verdict into the reviewer App's review, tier 0-1 only.
 - [audit.js](audit.js) comments on every merged bot pull request and every merge without the App's pass.
 
 A stalled status (a check finished without starting a run, an API error): re-run the gate from the Actions
 tab or push to re-evaluate. A push of `RISK.yaml` or the policy file to the default branch re-decides every open
-pull request.
+pull request whose head passes.
 
 ## Activation
 
@@ -35,7 +35,7 @@ pull request.
    permissions.
 2. **Admin**: App `datagrok-reviewer` (pull requests write, contents read, checks read, commit statuses read),
    used by nothing else.
-3. **Admin**: give `datagrokci` commit statuses read (for `eligible.js`).
+3. **Admin**: give `datagrokci` commit statuses read and variables read (for `eligible.js`).
 4. **Admin**, per repository: environment `merge-policy` limited to the default branch with
    `MERGE_POLICY_APP_KEY`, `AGENT_REVIEW_APP_KEY`; variables `MERGE_POLICY_APP_ID`, `AGENT_REVIEW_APP_ID`.
 5. **Admin**: move `DATAGROKCI_APP_KEY` into such an environment; turn off "Allow GitHub Actions to create and

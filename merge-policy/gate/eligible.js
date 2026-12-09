@@ -11,9 +11,10 @@ async function eligible(c, number) {
     {raw: true, optional: true}));
   const pr = await c.gh(`pulls/${number}`);
   const reasons = [];
-  // The kill switch, passed by the agent's workflow from `vars.MERGE_POLICY_AGENT_MERGE`: off unless `on`.
-  if (process.env.MERGE_POLICY_AGENT_MERGE !== 'on')
-    reasons.push('the kill switch MERGE_POLICY_AGENT_MERGE is not on');
+  // The kill switch, read from the repository's variable, never from the environment: off unless `on`, or unreadable.
+  const kill = await c.gh('actions/variables/MERGE_POLICY_AGENT_MERGE').catch(() => null);
+  if (!kill || kill.value !== 'on')
+    reasons.push('kill switch off');
   if (!policy.status_app)
     reasons.push('the policy names no status App');
   if (pr.state !== 'open')
