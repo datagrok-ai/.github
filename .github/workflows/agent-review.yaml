@@ -10,7 +10,7 @@
 #   jobs:
 #     review:
 #       uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@MAIN_SHA
-#       with: {ref: MAIN_SHA}
+#       with: {ref: MAIN_SHA, allowed_bots: 'datagrokci[bot]'}
 #       secrets: inherit # without it the environment's App key does not reach this workflow
 #       permissions: {contents: read, pull-requests: read}
 name: Agent review
@@ -21,6 +21,10 @@ on:
         description: Commit of datagrok-ai/.github to take the resolver from; the same as after the @ of `uses`
         type: string
         required: true
+      allowed_bots:
+        description: Bots whose pull requests are reviewed, logins separated by commas without spaces, e.g. datagrokci[bot]
+        type: string
+        default: ''
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: {required: true}
 
@@ -28,7 +32,10 @@ permissions: {}
 
 jobs:
   review:
-    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    # A bot's pull request gets a skipped Claude run; a bot not allowed gets no secrets or is refused by the action
+    if: >-
+      github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion)
+      && (github.event.workflow_run.actor.type != 'Bot' || contains(format(',{0},', inputs.allowed_bots), format(',{0},', github.event.workflow_run.actor.login)))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: agent-review
@@ -51,14 +58,16 @@ jobs:
       - id: check
         env:
           BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          BOTS: ${{ inputs.allowed_bots }}
         run: |
           set -euo pipefail
           stop() { echo "::notice title=Agent review::#$PR: $1, not reviewed"; exit 0; }
           T=$RUNNER_TEMP
           [[ $PR =~ ^[0-9]+$ ]] || stop "no pull request"
           gh api "repos/$REPO/pulls/$PR" > "$T/pr.json"
-          jq -e --arg h "$SHA" --arg r "$REPO" --arg b "$BOT" '.state == "open" and (.draft | not) and .head.sha == $h
-            and .head.repo.full_name == $r and .user.login != $b' "$T/pr.json" >/dev/null || stop "closed, a draft, a fork, the reviewer's own, or the head moved"
+          jq -e --arg h "$SHA" --arg r "$REPO" --arg b "$BOT" --arg a "$BOTS" '.state == "open" and (.draft | not) and .head.sha == $h and .head.repo.full_name == $r
+            and .user.login != $b and (.user.type != "Bot" or (.user.login | IN($a | split(",")[])))' "$T/pr.json" >/dev/null ||
+            stop "closed, a draft, a fork, the reviewer's own or a bot's not allowed, or the head moved"
           # Another pull request of the same commit, into another base, could have started this run.
           [[ $(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.state == "open") | .number] | tostring') == "[$PR]" ]] || stop "not the only open pull request of $SHA"
           base=$(jq -r .base.sha "$T/pr.json")
@@ -73,7 +82,7 @@ jobs:
             console.log(JSON.stringify(decide(fs.readFileSync(`${t}/RISK.yaml`, "utf8"), changesOf(files, tree(head), tree(base)),
               {baseIsDefault: pr.base.ref === pr.base.repo.default_branch, complete: files.length === pr.changed_files && !head.truncated && !base.truncated})));' "$T")
           echo "$d"
-          jq -e .agent_merge_allowed <<<"$d" >/dev/null || stop "risk tier $(jq .tier <<<"$d") needs a person"
+          jq -e .agent_merge_allowed <<<"$d" >/dev/null || stop "$(jq -r '"risk tier \(.tier) \(.reasons)"' <<<"$d") needs a person"
           gh api -H 'Accept: application/vnd.github.diff' "repos/$REPO/compare/$base...$SHA" > pr.diff || stop "GitHub gave no diff"
           echo "tier=$(jq .tier <<<"$d")" >> "$GITHUB_OUTPUT"
       - id: claude
@@ -82,6 +91,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          allowed_bots: ${{ inputs.allowed_bots }}
           prompt: |
             `pr.diff` in the working directory is pull request #${{ env.PR }} of ${{ env.REPO }} at commit ${{ env.SHA }}. Read all of it and review it.
             Find real bugs, security problems and changes that do something other than they appear to; no style remarks, no praise.
