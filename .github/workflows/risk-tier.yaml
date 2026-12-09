@@ -58,7 +58,13 @@ jobs:
         id: report
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node --version && node risk/pr.js
+        run: |
+          # Report only: without the resolver (a wrong `ref`, or before it reaches `main`) there is no report, and no red check.
+          if [[ ! -f risk/pr.js ]]; then
+            echo "::warning title=Risk tier::No resolver at this ref of datagrok-ai/.github: nothing computed"
+            exit 0
+          fi
+          node --version && node risk/pr.js
       - name: Keep the decision
         if: ${{ github.event.pull_request && hashFiles('risk-tier.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
