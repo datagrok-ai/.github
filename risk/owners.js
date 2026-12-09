@@ -1,16 +1,12 @@
 #!/usr/bin/env node
 'use strict';
-// Owners in RISK.yaml against the other places that name an owner. No dependencies.
-//   --check: every tracked package.json whose `author` is known must have that author as its owner in RISK.yaml,
-//            unless the rule that gives the owner is for that package and carries an `owner_note` that says why not
-//            (a tier `note` does not count).
-//   --emit:  the owner rules of RISK.yaml as first-match rules, the shape of autofix cfg/owners.json `rules`.
+// --check: package.json authors vs RISK.yaml owners. --emit: owner rules for autofix cfg/owners.json.
 
 const fs = require('fs');
 const path = require('path');
 const {loadTiers, ownerRules, ownersOf} = require('./resolve.js');
 
-// authors.json: e-mail or name from a manifest -> GitHub login. null: not a person to assign (a team address).
+// authors.json: e-mail or name -> login; null: not a person.
 function loginOf(author, authors) {
   const text = typeof author === 'string' ? author : author && typeof author === 'object' ? `${author.name || ''} <${author.email || ''}>` : '';
   const email = (/<([^<>]+)>/.exec(text) || /(\S+@\S+)/.exec(text) || [])[1];
@@ -22,7 +18,6 @@ function loginOf(author, authors) {
   return {known: false, login: null, text};
 }
 
-// manifests: [{path, author}]. Returns the problems, as text.
 function check(riskText, tiers, manifests, authors) {
   const problems = [];
   const owners = ownersOf(riskText, tiers, manifests.map((m) => m.path));
@@ -46,7 +41,6 @@ function check(riskText, tiers, manifests, authors) {
   return problems;
 }
 
-// people: the `people` of autofix cfg/owners.json; with it the owner is the key of the person, as that file wants.
 function emit(riskText, tiers, prefix, people) {
   const keyOf = (owner) => {
     const login = owner.slice(1);
@@ -90,7 +84,7 @@ function main(argv) {
     try {
       manifests.push({path: file, author: JSON.parse(fs.readFileSync(file, 'utf8')).author});
     } catch (e) {
-      // A fixture that is not JSON on purpose has no author to check; a file that is not there is a broken checkout.
+      // Invalid JSON is a fixture; a missing file is a broken checkout.
       if (e.code)
         throw e;
     }

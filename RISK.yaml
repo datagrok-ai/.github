@@ -1,8 +1,5 @@
-# Risk tier and owner of every path in this repository.
-# The format is JSON (which is YAML) plus whole-line comments. A path takes its tier from the LAST rule that
-# matches it and gives a tier, and its owner from the last one that gives an owner: general rules come first.
-# A path left without a tier counts as tier 3. Tiers and what each one requires: risk/README.md
-# Everything here runs in, or decides for, every repository of the organization: tier 3.
+# Risk tier and owner of every path; the last matching rule wins.
+# Format and tiers: https://github.com/datagrok-ai/.github/blob/main/risk/README.md
 {
 "version": 1,
 "rules": [

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Risk tier resolver: RISK.yaml + changed paths -> decision (JSON). No dependencies.
-// Schema, precedence and the output contract: README.md next to this file.
+// Risk tier resolver: RISK.yaml + changed paths -> decision (JSON). See README.md.
 
 const fs = require('fs');
 const path = require('path');
@@ -9,16 +8,14 @@ const path = require('path');
 const SCHEMA = 1;
 const TOP_TIER = 3;
 const REVIEWS = ['agent', 'human_or_agent', 'human']; // weakest to strictest
-// Paths that decide the tier itself: never below the top tier, whatever RISK.yaml says.
+// Always tier 3: they decide the tier.
 const PROTECTED = ['.github/**', 'RISK.yaml'];
 const OWNER = /^@[A-Za-z0-9][A-Za-z0-9-]*(\/[A-Za-z0-9._-]+)?$/;
 const TOP_KEYS = ['version', 'rules', 'samples'];
 const RULE_KEYS = ['path', 'tier', 'owner', 'review', 'agent_merge', 'note', 'owner_note'];
 const SAMPLE_KEYS = ['path', 'min_tier', 'agent_merge', 'note'];
-// A file larger than this is refused, so that reading it always takes a bounded time.
 const LIMITS = {bytes: 1 << 20, rules: 2000, samples: 500, pattern: 256};
-// Control and format characters (line ends, bidi marks, zero width), line and paragraph separators, broken
-// UTF-8: a path with one of these cannot be shown or matched safely, and no real path has them.
+// Control/format chars, line separators, broken UTF-8.
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}�]/u;
 const LINK_MODES = {'120000': 'symlink', '160000': 'submodule'};
 
@@ -28,10 +25,7 @@ function loadTiers(file) {
 
 const isUnsafePath = (file) => UNSAFE.test(file) || file.split('/').some((s) => s === '' || s === '.' || s === '..');
 
-// `*` matches inside one path segment, a `**` segment matches any number of segments.
-// Patterns are anchored at the repository root and case-sensitive; nothing else is special.
-// Returns the segments of the pattern: a string with `*`, ANY (`**`, zero or more segments) or ONE (any one
-// segment). A trailing `**` needs at least one segment: ONE, ANY.
+// `*` stays in a segment, `**` spans segments; a trailing `**` needs at least one (ONE, ANY).
 const ANY = Symbol('**');
 const ONE = Symbol('one segment');
 function compileGlob(glob) {
@@ -55,8 +49,7 @@ function compileGlob(glob) {
   return compiled;
 }
 
-// Both matchers below walk the text once and go back only to the last wildcard: time is at most
-// (length of the pattern) x (length of the text), whatever the pattern. No regular expression is built.
+// Linear-time wildcard matching, no regular expressions.
 function matchSegment(pattern, text) {
   if (!pattern.includes('*'))
     return pattern === text;
@@ -94,14 +87,12 @@ function matchGlob(compiled, file) {
   return p === compiled.length;
 }
 
-// Kept for callers of the first version: an object with test(), not a regular expression.
 function globToRegExp(glob) {
   const compiled = compileGlob(glob);
   return {test: (file) => matchGlob(compiled, file)};
 }
 
-// JSON.parse keeps the last of two equal keys and says nothing: a second "tier" would win unseen.
-// Runs on text that JSON.parse has accepted.
+// JSON.parse silently keeps the last of two equal keys.
 function duplicateKey(json) {
   const stack = [];
   for (let i = 0; i < json.length; i++) {
@@ -140,7 +131,7 @@ function check(object, at, keys) {
     throw new Error(`${at}: unknown key ${unknown[0]}`);
 }
 
-// RISK.yaml is JSON, which is also YAML, plus whole-line `#` comments.
+// RISK.yaml: JSON plus whole-line `#` comments.
 function parseRisk(text, tiers) {
   if (typeof text !== 'string')
     throw new Error('RISK.yaml is missing');
@@ -183,7 +174,6 @@ function parseRisk(text, tiers) {
       throw new Error(`${at}: owner must be @login or @org/team`);
     if ((rule.review !== undefined || rule.agent_merge !== undefined) && !tier)
       throw new Error(`${at}: review and agent_merge go with a tier`);
-    // An override may only tighten what the tier asks for.
     if (rule.review !== undefined && REVIEWS.indexOf(rule.review) < REVIEWS.indexOf(tier.review))
       throw new Error(`${at}: review must be ${REVIEWS.slice(REVIEWS.indexOf(tier.review)).join(' or ')}`);
     if (rule.agent_merge !== undefined && rule.agent_merge !== false)
@@ -195,13 +185,11 @@ function parseRisk(text, tiers) {
     const first = rule.path.split('/')[0];
     return {
       index: i + 1, pattern: rule.path, glob, regexp: {test: (file) => matchGlob(glob, file)},
-      // A pattern that is not tied to one top-level name (`**/*.md`, `*/README.md`) only refines: see matchPath.
       refines: first.includes('*') && rule.path.includes('/'),
       tier: tier ? rule.tier : null, owner: rule.owner || null, note: rule.note || null, owner_note: rule.owner_note || null,
       review: tier && (rule.review || tier.review), agent_merge: tier && (rule.agent_merge === false ? false : tier.agent_merge),
     };
   });
-  // Samples: paths that must never fall below a tier. A file whose rules break one of them is invalid as a whole.
   if (doc.samples !== undefined && (!Array.isArray(doc.samples) || doc.samples.length > LIMITS.samples))
     throw new Error(`samples must be a list of at most ${LIMITS.samples}`);
   (doc.samples || []).forEach((sample, i) => {
@@ -229,10 +217,7 @@ const protectedGlobs = PROTECTED.map(compileGlob);
 class BudgetError extends Error {}
 let ticks = 0;
 
-// The tier of a path comes from the last matching rule that gives a tier, its owner from the last
-// matching rule that gives an owner: the order of the rules is the only precedence.
-// A path is classified when a rule tied to its top-level name matches it, and it gets a tier and an owner.
-// Anything else is tier 3, and `fallback` says why.
+// Last matching rule wins, for tier and owner separately; anything unclassified is tier 3.
 function matchPath(rules, tiers, file, options = {}) {
   const top = tiers[TOP_TIER];
   const forced = (fallback, m = {}) => ({tier: TOP_TIER, owner: m.owner || null, pattern: m.pattern || null,
@@ -258,7 +243,6 @@ function matchPath(rules, tiers, file, options = {}) {
   const matched = {owner, pattern: rule.pattern, rule: rule.index};
   if (!owner)
     return forced('no-owner', matched);
-  // A symbolic link or a submodule pointer is not the content its path promises.
   if (LINK_MODES[options.mode])
     return forced('link-changed', matched);
   const floor = rule.tier < TOP_TIER && protectedGlobs.some((g) => matchGlob(g, file));
@@ -268,10 +252,7 @@ function matchPath(rules, tiers, file, options = {}) {
   };
 }
 
-// changes: paths, or {path, change, mode}. A rename is two entries: the new path and the old one.
-// options.incomplete: the list of changes could not be obtained in full.
-// options.fallback: more reasons to give the safest answer; options.block: reasons that only forbid a merge by an agent.
-// options.deadline: Date.now() value after which the work stops with an error.
+// changes: paths or {path, change, mode}; options: incomplete, fallback[], block[] (no agent merge), deadline.
 function resolve(riskText, tiers, changes, options = {}) {
   const reasons = [];
   let rules = [];
@@ -283,8 +264,7 @@ function resolve(riskText, tiers, changes, options = {}) {
   if (options.incomplete)
     reasons.push('changed-paths-incomplete');
   reasons.push(...(options.fallback || []));
-  // A path listed more than once (a file that became a link is `removed`, then `added`) is one entry: the
-  // stricter of the two answers, so a link on either side counts.
+  // A path listed twice (file -> link) keeps the stricter answer.
   const byPath = new Map();
   const paths = [];
   for (const entry of changes) {
@@ -314,7 +294,6 @@ function resolve(riskText, tiers, changes, options = {}) {
     }
   }
   const fallback = reasons.length > 0;
-  // Reasons that leave the tier as computed and only forbid a merge by an agent.
   const block = [...(options.block || [])];
   if (paths.length === 0)
     block.push('no-changes');
@@ -341,20 +320,18 @@ function resolve(riskText, tiers, changes, options = {}) {
   };
 }
 
-// Tracked paths that a pull request could not change below tier 3 for lack of a rule: no tier, no owner,
-// or a path that is not safe to match. Throws when RISK.yaml is invalid.
+// Paths that fall back to tier 3. Throws when RISK.yaml is invalid.
 function coverage(riskText, tiers, files, options = {}) {
   const rules = parseRisk(riskText, tiers);
   return files.filter((f) => f !== '' && matchPath(rules, tiers, f, {deadline: options.deadline}).fallback !== null);
 }
 
-// The owner-giving rules in the order a first-match reader wants them: last rule first.
+// Owner rules, last first, for first-match readers.
 function ownerRules(riskText, tiers) {
   return parseRisk(riskText, tiers).filter((r) => r.owner !== null).reverse()
     .map((r) => ({pattern: r.pattern, owner: r.owner, note: r.note, owner_note: r.owner_note}));
 }
 
-// The owner RISK.yaml gives to each path, with the owner_note of the rule that gave it.
 function ownersOf(riskText, tiers, files) {
   const rules = parseRisk(riskText, tiers);
   return files.map((file) => {
@@ -363,7 +340,7 @@ function ownersOf(riskText, tiers, files) {
   });
 }
 
-// The tier ticked in the pull request description (organization template); null unless exactly one is ticked.
+// The tier ticked in the PR description; null unless exactly one.
 function declaredTier(body) {
   const lines = String(body || '').replace(/<!--[\s\S]*?(-->|$)/g, '').replace(/\r/g, '').split('\n');
   const ticked = [];
@@ -378,19 +355,16 @@ function declaredTier(body) {
       if (/^\s*[-*] \[[xX]\]/.test(line))
         ticked.push(line.replace(/^\s*[-*] \[[xX]\]\s*/, ''));
     } else if (!/^\s*$/.test(line) || boxes > 0)
-      inGroup = false; // blank lines are fine between the heading and the first box
+      inGroup = false;
   }
   return ticked.length === 1 && /^[0-3]\b/.test(ticked[0]) ? Number(ticked[0][0]) : null;
 }
 
-// Paths from a file or stdin: one per line, NUL-separated with -z, `git ls-files -s` records with -s,
-// `git diff --raw -z` records with --raw. Returns {path, change, mode}.
 function readChanges(file, args) {
   const text = fs.readFileSync(file === '-' ? 0 : file, 'utf8');
   const nul = args.z || args.raw;
   const records = text.split(nul ? '\0' : '\n').map((s) => nul ? s : s.replace(/\r$/, '')).filter((s) => s !== '');
   if (args.raw) {
-    // :oldmode newmode oldsha newsha status NUL path NUL [path NUL for a rename or a copy]
     const changes = [];
     for (let i = 0; i < records.length; i++) {
       const meta = /^:(\d{6}) (\d{6}) \S+ \S+ ([A-Z])\d*$/.exec(records[i]);
@@ -401,7 +375,7 @@ function readChanges(file, args) {
         changes.push({path: records[++i], change: status === 'R' ? 'renamed-from' : 'copied-from', mode: oldMode});
         changes.push({path: records[++i], change: status === 'R' ? 'renamed' : 'added', mode: newMode});
       } else {
-        // A link on either side counts: a link replaced by a file, and a file replaced by a link.
+        // A link on either side counts.
         const mode = LINK_MODES[newMode] ? newMode : LINK_MODES[oldMode] ? oldMode : newMode;
         changes.push({path: records[++i], change: {A: 'added', D: 'removed'}[status] || 'modified', mode});
       }
