@@ -38,7 +38,7 @@ async function trail(c, branch, since) {
       await f();
     }
     catch (e) {
-      out.push({key: `unreadable:${what}:${new Date().toISOString().slice(0, 10)}`, text: `${what} not read: ${e.message}`});
+      out.push({key: `unreadable:${what.replace(/ /g, "-")}:${new Date().toISOString().slice(0, 10)}`, text: `${what} not read: ${e.message}`});
     }
   };
   await tried('commits', async () => {

@@ -175,5 +175,5 @@ test('audit trail: direct pushes, bypasses, ruleset changes; an unreadable sourc
   assert.ok(lines[2].startsWith('ruleset:9:3 | ruleset changed: "master: merge policy" by account 1') && lines[2].endsWith('enforcement disabled'));
   delete answers['rulesets?'];
   const unreadable = await trail(c, 'master', now - 1000);
-  assert.ok(unreadable.some((x) => x.key.startsWith('unreadable:ruleset history:') && x.text.includes('HTTP 403')));
+  assert.ok(unreadable.some((x) => x.key.startsWith('unreadable:ruleset-history:') && x.text.includes('HTTP 403')));
 });
