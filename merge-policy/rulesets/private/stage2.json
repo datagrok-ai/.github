@@ -1,4 +1,8 @@
 {
+  "_meta": {
+    "repo": "datagrok-ai/private",
+    "stage": 2
+  },
   "name": "master: merge policy",
   "target": "branch",
   "enforcement": "active",
@@ -12,8 +16,8 @@
   },
   "bypass_actors": [
     {
-      "actor_id": null,
-      "actor_type": "OrganizationAdmin",
+      "actor_id": "BYPASS_TEAM_ID",
+      "actor_type": "Team",
       "bypass_mode": "pull_request"
     }
   ],

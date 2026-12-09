@@ -1,4 +1,9 @@
 {
+  "_meta": {
+    "repo": "datagrok-ai/private",
+    "stage": 3,
+    "blocked_on": "no build check is required: workspace.yaml has a pull_request paths filter and no always-reporting gate job (README, Required checks)"
+  },
   "name": "master: merge policy",
   "target": "branch",
   "enforcement": "active",
@@ -12,8 +17,8 @@
   },
   "bypass_actors": [
     {
-      "actor_id": null,
-      "actor_type": "OrganizationAdmin",
+      "actor_id": "BYPASS_TEAM_ID",
+      "actor_type": "Team",
       "bypass_mode": "pull_request"
     }
   ],
@@ -46,16 +51,12 @@
     {
       "type": "required_status_checks",
       "parameters": {
-        "strict_required_status_checks_policy": true,
+        "strict_required_status_checks_policy": false,
         "do_not_enforce_on_create": false,
         "required_status_checks": [
           {
             "context": "merge-policy",
             "integration_id": "MERGE_POLICY_APP_ID"
-          },
-          {
-            "context": "workspace / Build, type-check, lint (affected)",
-            "integration_id": 15368
           }
         ]
       }

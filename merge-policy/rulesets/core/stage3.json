@@ -1,4 +1,9 @@
 {
+  "_meta": {
+    "repo": "datagrok-ai/core",
+    "stage": 3,
+    "blocked_on": "core#2174 merged and its paths-ignore removed: the PR checks gate must report on every pull request"
+  },
   "name": "master: merge policy",
   "target": "branch",
   "enforcement": "active",
@@ -12,14 +17,14 @@
   },
   "bypass_actors": [
     {
-      "actor_id": null,
-      "actor_type": "OrganizationAdmin",
+      "actor_id": "BYPASS_TEAM_ID",
+      "actor_type": "Team",
       "bypass_mode": "pull_request"
     },
     {
-      "actor_id": null,
-      "actor_type": "DeployKey",
-      "bypass_mode": "always"
+      "actor_id": "JENKINS_APP_ID",
+      "actor_type": "Integration",
+      "bypass_mode": "pull_request"
     }
   ],
   "rules": [
@@ -51,7 +56,7 @@
     {
       "type": "required_status_checks",
       "parameters": {
-        "strict_required_status_checks_policy": true,
+        "strict_required_status_checks_policy": false,
         "do_not_enforce_on_create": false,
         "required_status_checks": [
           {
@@ -59,11 +64,7 @@
             "integration_id": "MERGE_POLICY_APP_ID"
           },
           {
-            "context": "Dart analysis",
-            "integration_id": 15368
-          },
-          {
-            "context": "Dart unit tests",
+            "context": "PR checks",
             "integration_id": 15368
           }
         ]

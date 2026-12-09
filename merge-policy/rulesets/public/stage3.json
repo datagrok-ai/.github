@@ -1,4 +1,9 @@
 {
+  "_meta": {
+    "repo": "datagrok-ai/public",
+    "stage": 3,
+    "blocked_on": "merge-policy must report on merge_group commits (gate, workstream J); no build check is required: workspace.yaml has a pull_request paths filter and no always-reporting gate job (README, Required checks)"
+  },
   "name": "master: merge policy",
   "target": "branch",
   "enforcement": "active",
@@ -12,9 +17,19 @@
   },
   "bypass_actors": [
     {
-      "actor_id": null,
-      "actor_type": "OrganizationAdmin",
+      "actor_id": "BYPASS_TEAM_ID",
+      "actor_type": "Team",
       "bypass_mode": "pull_request"
+    },
+    {
+      "actor_id": "JENKINS_APP_ID",
+      "actor_type": "Integration",
+      "bypass_mode": "always"
+    },
+    {
+      "actor_id": 4595447,
+      "actor_type": "Integration",
+      "bypass_mode": "always"
     }
   ],
   "rules": [
@@ -55,10 +70,6 @@
           {
             "context": "merge-policy",
             "integration_id": "MERGE_POLICY_APP_ID"
-          },
-          {
-            "context": "Build, type-check, lint (affected)",
-            "integration_id": 15368
           }
         ]
       }

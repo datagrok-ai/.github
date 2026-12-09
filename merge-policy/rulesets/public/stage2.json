@@ -1,4 +1,8 @@
 {
+  "_meta": {
+    "repo": "datagrok-ai/public",
+    "stage": 2
+  },
   "name": "master: merge policy",
   "target": "branch",
   "enforcement": "active",
@@ -12,9 +16,19 @@
   },
   "bypass_actors": [
     {
-      "actor_id": null,
-      "actor_type": "OrganizationAdmin",
+      "actor_id": "BYPASS_TEAM_ID",
+      "actor_type": "Team",
       "bypass_mode": "pull_request"
+    },
+    {
+      "actor_id": "JENKINS_APP_ID",
+      "actor_type": "Integration",
+      "bypass_mode": "always"
+    },
+    {
+      "actor_id": 4595447,
+      "actor_type": "Integration",
+      "bypass_mode": "always"
     }
   ],
   "rules": [

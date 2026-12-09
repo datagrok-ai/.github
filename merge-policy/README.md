@@ -1,117 +1,132 @@
-# Merge policy: reviews and the merge queue
+# Merge policy
 
-Rulesets for `core`, `public` and `private`, the script that compares and applies them, and a merge queue
-for the private repositories. Nothing here is active until someone runs `rulesets.sh apply`.
-Evidence for every statement marked (S) is in the sandboxes listed at the end.
+Rulesets for `core`, `public` and `private`, the script that compares and applies them, and a baseline report.
+Nothing here is active until someone runs `rulesets.sh apply`. (S): proven in a sandbox.
 
-## What GitHub gives us on the Team plan
+## What the Team plan gives
 
-| Need | core, private (private repos) | public |
+| Need | core, private | public |
 |---|---|---|
 | Rulesets, required approvals, dismiss stale approvals, last-push approval | native (S) | native |
 | Author cannot approve their own pull request | native (S) | native |
-| Admin override that is logged | native: bypass "for pull requests only", listed in rule insights (S) | same |
-| Required reviewers by path (teams) | native (S: blocks; approval by a team member not exercised) | same |
-| Evaluate (dry-run) mode | no: the API accepts it, nothing is evaluated (S) | no |
-| Merge queue | no: Enterprise Cloud only (S: `Invalid rule 'merge_queue'`) | native (S) |
-| Auto-merge | native (S) | native |
-| Audit log API | no (404); the audit log page and export exist | same |
-| "Different reviewer per risk tier" | not native: needs the `merge-policy` check | same |
+| Author cannot merge their own pull request | not native: see "Objective 7" | same |
+| Logged override | bypass "for pull requests only", in rule insights for one month (S) | same |
+| Evaluate (dry-run) mode | no (S) | no |
+| Merge queue | no: Enterprise Cloud only (S) | native (S) |
+| Audit log API | no | no |
+| Reviewer per risk tier | the `merge-policy` gate (J) | same |
+| `pull_request_target` | runs | needs an Actions policy (S) |
 
-## Target configuration
+`core` and `private` get no merge queue and no "up to date" rule: a logical conflict between two green pull
+requests can reach master, and Jenkins nightly is the net. A native queue would need Enterprise Cloud
+(+$17 per user a month).
 
-One ruleset per repository, `master: merge policy`, in three stages (`rulesets/<repo>/stageN.json`):
+**Approvers.** Any approval by an account or App with pull request write access counts. Apps with that access
+(2026-12-09): `atlassian` (14320), `exalate-issue-sync` (18431), `board-genius-sync` (27633),
+`chatgpt-codex-connector` (1144995), `claude` (1236702), `datagrokci` (4595447). The workflow token approves
+too where "Allow GitHub Actions to create and approve pull requests" is on (`core`, `private`) (S). Only the
+`merge-policy` gate (J) can restrict who approves, so it is a required check from stage 2.
 
-| Stage | Ruleset | Effect |
+## Stages
+
+| Stage | Applied | Effect |
 |---|---|---|
-| 1 | stage 2 rules, `enforcement: disabled` | none. Review the rules in the UI; `merge-policy` runs as a report. |
-| 2 | pull requests only, squash, 1 approval, stale approvals dismissed, last push approved by someone else, required check `merge-policy` | nobody merges alone |
-| 3 | stage 2 + required CI checks + queue | `public`: native merge queue. `core`, `private`: branch must be up to date, `queue/merge-queue.yaml` keeps it so |
+| 1 | nothing; the gate reports, `baseline.sh` | the team sees what stage 2 would block |
+| 2 | `rulesets/<repo>/stage2.json`: pull requests only, squash, 1 approval, stale approvals dismissed, last push approved by someone else, required `merge-policy` | nobody merges without a second person |
+| 3 | `stage3.json`: stage 2 + CI checks; `public` also the native queue | blocked: see "Required checks" |
 
-Bypass in every stage: organization admins, for pull requests only. `core` keeps its deploy-key bypass.
+`baseline.sh`, last 100 merged pull requests, 2026-12-09:
 
-### What is not native
+| | merged by their author | approved by someone else | merged with a check not green | no check |
+|---|---|---|---|---|
+| core | 84 | 2 | 0 | 100 |
+| public | 91 | 2 | 40 | 0 |
+| private (16 in all) | 14 | 0 | 10 | 2 |
 
-- **`merge-policy`**: a required check posted by a dedicated GitHub App and pinned to it in the ruleset
-  (`integration_id`). It adds what a ruleset cannot say: tier 2 and 3 need a human approval, tier 3 a risk note.
-  A check pinned to GitHub Actions is not enough: any workflow in a pull request can post it (S).
-- **The second-agent approval** is a normal approving review by that App, or by a second App. It must not come
-  from the workflow token: with "Allow GitHub Actions to create and approve pull requests" on (`core`,
-  `private` today) a workflow added in a pull request approves that pull request, and the approval counts (S).
-- **The queue for `core` and `private`**: `queue/merge-queue.yaml` + `merge-queue.sh`. A developer enables
-  auto-merge; the workflow updates the oldest queued pull request from master, CI runs on the result, GitHub
-  merges it, or the workflow removes it with a comment (S).
+Direct pushes to master (Jenkins among them): `private` 36 of 44, `public` 52 of 100. Stage 2 rejects every
+one without a bypass.
 
-## Before each stage
+| Bypass actor | core | public | private | Why |
+|---|---|---|---|---|
+| Team `merge-override` (`BYPASS_TEAM_ID`), pull requests only | yes | yes | yes | the logged override |
+| Jenkins-only App (`JENKINS_APP_ID`) | pull requests only | always | no | codegen sync; Release Datagrok pushes to public master |
+| `datagrokci` (4595447), always | no | yes | no | `js-api.yml`, `misc.yaml` push after publishing |
 
-Stage 2, every repository:
-1. Create the GitHub App for `merge-policy` (permissions: commit statuses write, pull requests write, contents
-   read), install it on the three repositories, keep its key in an environment limited to `master` (S: a
-   pull request workflow cannot read such a secret). Export its id as `MERGE_POLICY_APP_ID`.
-2. Turn off "Allow GitHub Actions to create and approve pull requests" on `core` and `private`.
-3. `merge-policy` reports on every pull request, from a trigger that runs master's code.
-4. `public` and `private` take direct pushes to master today (52 and 80 of the last 100 commits), Jenkins among
-   them on `public` (nightly codegen sync). Stage 2 rejects them: move them to pull requests or give the Jenkins
-   identity a bypass first.
-5. `public`, `private`: delete the classic branch protection of `master` after the ruleset is active (the
-   ruleset carries linear history for `public`).
+## Before stage 2
 
-Stage 3:
-1. Each required CI check must report on every pull request. Today all of them are filtered by path
-   (`paths`, `paths-ignore`), and a required check that never starts blocks the pull request (S). Move the
-   filter into the job: a job skipped by `if` counts as passed (S).
-2. `core`: core#2174 merged (`Dart analysis`, `Dart unit tests`).
-3. `public`: public PR "CI: Workspace runs for merge groups" merged. Only `workspace.yaml` gets `merge_group`.
-   Do not add it to `packages.yaml`, `libraries.yaml`, `js-api.yml`, `tools.yml`, `misc.yaml`, `python-api.yml`,
-   `docusaurus.yaml`, `linter.yaml`: they treat every event except `pull_request` as a release and would
-   publish from a merge group. A required check whose workflow lacks `merge_group` never reports in the queue.
-4. `core`, `private`: enable auto-merge in the repository settings; copy `queue/` in.
+`rulesets.sh` refuses while a placeholder is unset or not numeric, while two placeholders share an id, while
+any App id is `datagrokci`, and, for a file that names `datagrokci`, while `DATAGROKCI_APP_KEY` is an org
+secret or a repository secret, or cannot be checked.
+
+1. **Jenkins gets its own App** (ops task). Today Jenkins writes as `datagrokci`, whose key is an org secret of
+   `public` and `help`: any developer could mint its token. Create "datagrok-jenkins" (Contents and Pull
+   requests: write), install it where Jenkins writes, keep its key only in Jenkins, point
+   `LIBS.GIT.WITH_GITHUB` at it, export its id as `JENKINS_APP_ID`.
+2. **`DATAGROKCI_APP_KEY` leaves the org secrets**: into an environment `publish` of `public` (master only), or
+   the publish jobs open a pull request and `datagrokci` leaves `public/stage*.json`.
+3. **Team `merge-override`**, two or three people: `BYPASS_TEAM_ID`.
+4. **The `merge-policy` App** (J): Commit statuses: write, Pull requests: read; key in a master-only
+   environment. `MERGE_POLICY_APP_ID`.
+5. Turn off "Allow GitHub Actions to create and approve pull requests" on `core` and `private`.
+6. The gate reports on every pull request from master's code; on `public`, `pull_request_target` needs an
+   Actions policy first (none today).
+7. `rulesets.sh diff`, then `apply`, one repository at a time. Then remove the classic protection of master on
+   `public` and `private`, and the ruleset `master: PRs only` (24076837) on `core`.
+
+## Required checks (stage 3)
+
+A required check must report on every pull request: a workflow filtered by `paths` never starts for some and
+blocks them forever (S); a job skipped by `if` counts as passed (S).
+
+- `core`: `PR checks`, a commit status posted by core's `pr.yaml`. **Blocked on** core#2174 merged and its
+  `paths-ignore` removed.
+- `private`: only `merge-policy`. **Blocked on** `workspace.yaml` dropping `paths:` and gaining an always-running
+  gate job, which then becomes required.
+- `public`: only `merge-policy`. **Blocked on** the same change in its `workspace.yaml`, and the gate reporting
+  on merge-group commits (public#4868). Do not add `merge_group` to `python-api.yml`: its deploy job would run.
+
+## Contract with the `merge-policy` gate (J)
+
+- Posts the status `merge-policy` with its own App (the ruleset pins `integration_id`) on every pull request.
+- Decides who may approve.
+- On `public` stage 3, also reports on the `merge_group` commit, or the queue ejects every group.
+- Audit, daily: bypasses (`rulesets.sh bypasses`) and ruleset history (`rulesets.sh history`) into one issue;
+  flags a bypass without an `override:` comment. Rule insights keep a bypass one month, and disabling a
+  ruleset leaves no trace there.
 
 ## Commands
 
 ```sh
-export MERGE_POLICY_APP_ID=<id>
-./rulesets.sh live datagrok-ai/core                                   # what guards master now
-./rulesets.sh diff datagrok-ai/core rulesets/core/stage2.json         # live against the file
-./rulesets.sh apply datagrok-ai/core rulesets/core/stage2.json --yes-change-core
-./rulesets.sh bypasses datagrok-ai/core month                         # every override
+export MERGE_POLICY_APP_ID=<id> JENKINS_APP_ID=<id> BYPASS_TEAM_ID=<id>
+./baseline.sh 100                                                # stage 1 report
+./rulesets.sh live datagrok-ai/core                              # what guards master now
+./rulesets.sh diff datagrok-ai/core rulesets/core/stage2.json    # the difference, and a token
+./rulesets.sh apply datagrok-ai/core rulesets/core/stage2.json <token>
+./rulesets.sh history datagrok-ai/core 'master: merge policy'
+./rulesets.sh bypasses datagrok-ai/core month
+./test.sh                                                        # no network
 ```
 
-After `core` stage 2 is active, delete the old ruleset `master: PRs only` (24076837): its rules are included.
+The token is a hash of the repository, the live ruleset and the file: if the live ruleset changed since
+`diff`, nothing is applied. A file applies only to its `_meta.repo` (and to `datagrok-ai/sdlc-sandbox-*`).
 
 ## Override
 
-An organization admin opens the pull request, writes the reason in a comment, ticks "Merge without waiting
-for requirements to be met (bypass rules)" or runs `gh pr merge --admin`. Direct pushes stay rejected, for
-admins too (S). GitHub records who, when and which rule failed in Settings > Rules > Insights and in
-`rulesets.sh bypasses`; it does not record a reason, so the comment is the reason. Rule insights reach back
-one month: a scheduled job should copy `bypasses` into an issue or Slack to keep them longer (not built).
+A member of `merge-override` comments `override: <reason>`, then merges with "bypass rules" or
+`gh pr merge --admin`. Direct pushes stay rejected (S).
 
 ## Rollback
 
-`./rulesets.sh apply <repo> rulesets/<repo>/stage1.json --yes-change-<repo>` disables the ruleset in one call
-(or set it to Disabled in the UI). For `core`, do it only while `master: PRs only` still exists, or apply
-stage 1 and re-create that ruleset. Queue: delete `merge-queue.yaml`; pull requests then merge by hand again.
+`./rulesets.sh disable <repo> 'master: merge policy'`, then again with the token it prints.
 
-## Costs
+## Objective 7
 
-- GitHub App: free, no seat. A machine user would take a seat ($4 a month).
-- Native queue for `core` and `private` needs Enterprise Cloud: $21 per user a month against $4 now,
-  14 seats: $294 against $56 a month.
-- The queue job waits while CI runs, on a metered runner for `core` and `private`: about one runner minute
-  per minute of CI for each queued pull request that was behind master.
-
-## The queue for core and private: limits
-
-- Proven with the workflow token only. A bot's update leaves the pull request's runs waiting for approval;
-  the script approves them. With an App token the runs may start on their own: not tested.
-- One pull request at a time, no batching. An approval that arrives after auto-merge was enabled does not
-  start the queue: the next merge or a manual run of the workflow does.
-- Once in five green passes GitHub did not merge an up-to-date, approved, green pull request within the
-  timeout; it merged after re-queueing. Cause unknown.
+- **Native** (stages 2, 3): a second person approves; the author may still click merge.
+- Strict (only an App may merge) is not offered: there is no merging App, and the sandbox showed 'Restrict updates' refuses both `gh pr merge` and `--admin`.
 
 ## Sandboxes
 
-- `datagrok-ai/sdlc-sandbox-private`: ruleset as stage 3 for a private repository, the queue workflow,
-  pull requests 1 to 18 with the experiments.
-- `datagrok-ai/sdlc-sandbox-public`: native merge queue, pull requests 1 to 8.
+`datagrok-ai/sdlc-sandbox-private` (stage 3 for a private repository, a 'Restrict updates' ruleset, `rulesets.sh` apply,
+stale-token refusal and restore on ruleset 29092687) and `datagrok-ai/sdlc-sandbox-public` (native queue,
+`pull_request_target` probe: `startup_failure` without an Actions policy, run 48287926444; runs with it,
+48288066779).
