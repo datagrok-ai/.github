@@ -136,6 +136,38 @@ const cases = [
   ['UI with only a workflow badge', change(...ui) + '\n![ci](https://github.com/o/r/actions/workflows/ci.yaml/badge.svg)\n', 'UI screenshot or video'],
   ['UI with only a link to a page', change(...ui) + '\nhttps://example.com/page\n', 'UI screenshot or video'],
   ['a picture without UI ticked is fine', complete + '\n![x](https://example.com/x.png)\n', ''],
+  ['UI with an image host upload', change(...ui) + '\nhttps://private-user-images.githubusercontent.com/1/2-abc.png?jwt=x\n', ''],
+  ['UI with an older image host upload', change(...ui) + '\nhttps://user-images.githubusercontent.com/1/2-abc.png\n', ''],
+  ['UI with only a link to a repository file under assets', change(...ui) + '\nhttps://github.com/o/r/blob/main/assets/logo.png\n', 'UI screenshot or video'],
+  ['UI with only a link to a page named assets', change(...ui) + '\nhttps://github.com/o/r/assets/readme\n', 'UI screenshot or video'],
+  ['UI with the picture only in a code block', change(...ui) + '\n```\n![shot](https://github.com/user-attachments/assets/1b2c)\n```\n', 'UI screenshot or video'],
+  ['UI with a video link only in a tilde block', change(...ui) + '\n~~~md\nhttps://www.loom.com/share/0123abcd\n~~~\n', 'UI screenshot or video'],
+
+  // A list after the Author group (the last group, with nothing after it)
+  ['a task list after Author', complete.replace('\n**Co-authored-by:**\n', '') + '\n- [x] wrote the code\n- [x] ran it\n', ''],
+  ['a paragraph and a task list after Author', complete.replace('\n**Co-authored-by:**\n', '') + '\nTo do:\n- [x] one\n', ''],
+  ['a task list after Co-authored-by', complete + '- [x] one\n', ''],
+  ['ticks in a code block are not counted', change('- [ ] 2:', '```\n- [x] 2:\n```\n- [ ] 2:'), ''],
+
+  // Other ways to write the template
+  ['the git trailer as the co-author', change(...agent, '**Co-authored-by:**', 'Co-authored-by: Claude <noreply@anthropic.com>'), ''],
+  ['the git trailer below an empty co-author label', change(...agent) + '\nCo-authored-by: Claude <noreply@anthropic.com>\n', ''],
+  ['underscored labels', change('**Issue:**', '__Issue:__', '**Summary:**', '__Summary__:'), ''],
+  ['indented labels', change('**Issue:**', '  **Issue:**', '**Risk tier**', '  **Risk tier**'), ''],
+  ['headings as labels', change('**Issue:** Closes #12', '## Issue\nCloses #12', '**Tests**', '### Tests', '**Author**', '### Author:'), ''],
+  ['a heading as a label with its value', change('**Issue:** Closes #12', '## Issue: Closes #12'), ''],
+  ['numbered boxes', change('- [x] 1:', '1. [x] 1:', '- [x] Added', '2. [x] Added'), ''],
+  ['boxes without a space after the dash', change('- [x] 1:', '-[x] 1:', '- [x] Human\n', '-[x] Human\n'), ''],
+  ['tests: the reason for none on the next line', change(...none, '- [x] None, because:\n  a typo in a comment'), ''],
+  ['tests: none, a blank line, then text', change(...none, '- [x] None, because:\n\nA typo.'), 'Tests (the reason for none)'],
+  ['the template pasted twice, the second filled', template + '\n' + complete, ''],
+  ['the template pasted twice, the first filled', complete + '\n' + template, ''],
+
+  // Answers that mean none
+  ['issue: No ticket', change('Closes #12', 'No ticket'), 'Issue'],
+  ['issue: Not applicable', change('Closes #12', 'Not applicable'), 'Issue'],
+  ['issue: no ticket, with a reason', change('Closes #12', 'no ticket, a typo in the docs'), ''],
+  ['co-author: nobody', change(...agent, '**Co-authored-by:**', '**Co-authored-by:** nobody'), 'Co-authored-by'],
 ];
 
 for (const [name, body, expected] of cases)
