@@ -1,5 +1,16 @@
 # The reviewer App approves a pull request of tier 0-1 whose review run left a clean verdict for its head commit.
-# Runs on workflow_run from the default branch; never checks out the pull request. Caller: merge-policy/agent-review.
+# Runs on workflow_run from the default branch; never checks out the pull request. The Claude workflow leaves the verdict.
+# Setup: App datagrok-reviewer (Pull requests: write, Contents: read); environment agent-review, default branch only,
+# with secret AGENT_REVIEW_APP_KEY and variable AGENT_REVIEW_APP_ID; .github/** stays tier 2-3 in RISK.yaml.
+# Caller, .github/workflows/agent-review.yaml of a repository; MAIN_SHA, a commit of this repository's main, moves by PR:
+#   name: Agent review
+#   on: {workflow_run: {workflows: [Claude], types: [completed]}}
+#   permissions: {}
+#   jobs:
+#     review:
+#       uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@MAIN_SHA
+#       with: {ref: MAIN_SHA}
+#       permissions: {contents: read, pull-requests: write, actions: read}
 name: Agent review
 on:
   workflow_call:
