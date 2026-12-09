@@ -23,4 +23,5 @@ jobs:
       - name: Unit tests
         run: node --version && node --test risk/resolve.test.js
       - name: Every path of this repository is classified
-        run: git ls-files -z | node risk/resolve.js --coverage -z
+        shell: bash # with pipefail
+        run: git ls-files -s -z | node risk/resolve.js --coverage -s -z

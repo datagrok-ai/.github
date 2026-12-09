@@ -5,8 +5,9 @@ const {execFileSync, spawnSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {globToRegExp, parseRisk, resolve, coverage, declaredTier, loadTiers} = require('./resolve.js');
+const {globToRegExp, parseRisk, resolve, coverage, declaredTier, loadTiers, isUnsafePath, ownerRules} = require('./resolve.js');
 const {render} = require('./pr.js');
+const owners = require('./owners.js');
 
 const tiers = loadTiers();
 const risk = (rules) => JSON.stringify({version: 1, rules});
@@ -52,7 +53,7 @@ test('patterns: catch-all and unsupported syntax are refused', () => {
 
 test('precedence: the last matching rule wins', () => {
   assert.deepEqual(one('packages/Chem/src/a.ts'), {path: 'packages/Chem/src/a.ts', change: 'modified', tier: 1,
-    owner: '@chem', pattern: 'packages/Chem/**', rule: 4, floor: false});
+    owner: '@chem', pattern: 'packages/Chem/**', rule: 4, floor: false, fallback: null});
   assert.equal(one('packages/Bio/src/a.ts').owner, '@pkg');
   assert.equal(one('packages/Chem/dockerfiles/Dockerfile').tier, 3);
   assert.equal(one('packages/Chem/README.md').tier, 0);
@@ -107,7 +108,8 @@ test('unclassified path: tier 3, flagged, never low risk', () => {
   assert.equal(d.risk_note_required, true);
   assert.equal(d.agent_merge_allowed, false);
   assert.deepEqual(d.unclassified, ['newdir/a.ts']);
-  assert.deepEqual(d.paths[1], {path: 'newdir/a.ts', change: 'modified', tier: 3, owner: null, pattern: null, rule: null, floor: false});
+  assert.deepEqual(d.paths[1], {path: 'newdir/a.ts', change: 'modified', tier: 3, owner: null, pattern: null, rule: null, floor: false,
+    fallback: 'unclassified-paths'});
 });
 
 test('incomplete list of changes: tier 3', () => {
@@ -116,9 +118,9 @@ test('incomplete list of changes: tier 3', () => {
   assert.deepEqual(d.reasons, ['changed-paths-incomplete']);
 });
 
-test('no changed paths: tier 0', () => {
+test('no changed paths: tier 0, and no merge by an agent', () => {
   const d = decide([]);
-  assert.deepEqual([d.status, d.tier, d.paths.length], ['ok', 0, 0]);
+  assert.deepEqual([d.status, d.tier, d.paths.length, d.agent_merge_allowed, d.reasons], ['ok', 0, 0, false, ['no-changes']]);
 });
 
 test('malformed or missing RISK.yaml: tier 3 for every path', () => {
@@ -169,15 +171,17 @@ test('tier and owner come from the last rule that gives each', () => {
     'packages/Chem/tests/slow/a.ts']);
   assert.deepEqual(d.paths.map((p) => [p.tier, p.owner, p.pattern]), [[1, '@chem', 'packages/**'],
     [3, '@chem', 'packages/*/dockerfiles/**'], [0, '@pkg', 'packages/*/tests/**'], [0, '@qa', 'packages/*/tests/**']]);
-  // An owner without a tier is still unclassified; a tier without an owner is a coverage gap.
+  // An owner without a tier is unclassified; a tier without an owner is no answer either.
   const o = resolve(text, tiers, ['owned/a']);
   assert.deepEqual([o.status, o.tier, o.unclassified, o.owners], ['fallback', 3, ['owned/a'], ['@a']]);
-  assert.equal(resolve(text, tiers, ['tiered/a']).tier, 0);
+  const t = resolve(text, tiers, ['tiered/a']);
+  assert.deepEqual([t.status, t.reasons, t.tier, t.agent_merge_allowed, t.paths[0].pattern], ['fallback', ['no-owner'], 3, false, 'tiered/**']);
   assert.deepEqual(coverage(text, tiers, ['owned/a', 'tiered/a', 'packages/x/a']), ['owned/a', 'tiered/a']);
 });
 
 test('coverage lists paths without a rule', () => {
-  assert.deepEqual(coverage(risk(RULES), tiers, ['docs/a.md', 'newdir/a.ts', 'top.txt', 'x/y/z.md', 'x/y/z.ts']), ['newdir/a.ts', 'x/y/z.ts']);
+  assert.deepEqual(coverage(risk(RULES), tiers, ['docs/a.md', 'newdir/a.ts', 'top.txt', 'x/y/z.md', 'x/y/z.ts']),
+    ['newdir/a.ts', 'x/y/z.md', 'x/y/z.ts']);
 });
 
 test('declared tier from the description', () => {
@@ -189,14 +193,20 @@ test('declared tier from the description', () => {
   assert.equal(declaredTier(body([1, 2])), null);
   assert.equal(declaredTier('<!--\n**Risk tier**\n- [x] 0: docs\n-->'), null);
   assert.equal(declaredTier(null), null);
+  // A blank line between the heading and the boxes; the group still ends at the next blank line.
+  assert.equal(declaredTier('**Risk tier**\n\n- [ ] 0: docs\n- [x] 2: api\n\n- [x] 3: not in the group\n'), 2);
+  assert.equal(declaredTier('**Risk tier**\n\ntext\n- [x] 2: api\n'), null);
 });
 
 test('comment text: pull request data cannot format, mention or inject', () => {
-  const d = resolve(risk(RULES), tiers, ['docs/`@skalkin` <img src=x>|a.md', 'new\ndir/x']);
-  Object.assign(d, {declared_tier: 0, tier_mismatch: true,
-    pull_request: {base_ref: 'master', risk_sha: 'abcdef1234', head_sha: 'f00', number: 1}});
+  const d = resolve(risk(RULES), tiers, ['docs/`@skalkin` <img src=x>|a.md', 'newdir/x', 'docs/a\u2028b\u202e.md']);
+  Object.assign(d, {declared_tier: 0, tier_mismatch: true, base_is_default: true,
+    pull_request: {base_ref: 'mas`ter\n@x', default_branch: 'master', risk_sha: 'abcdef1234', head_sha: 'f00ba4f00ba4', number: 1}});
   const text = render(d);
-  assert.ok(text.startsWith('<!-- datagrok-risk-tier -->\n### Risk tier 3: review by a human\n'));
+  assert.ok(text.startsWith('<!-- datagrok-risk-tier -->\n### Risk tier 3: review by a human\n\nFor `f00ba4f` on `mas?ter?@x`.'));
+  assert.ok(text.includes('`docs/a?b?.md`'));
+  assert.ok(text.includes('**unsafe-path**'));
+  assert.ok(!/[\u2028\u202e]/.test(text));
   assert.ok(text.includes('declares tier 0, the changed paths give tier 3'));
   assert.ok(text.includes('`docs/?@skalkin? ?img src=x??a.md`'));
   assert.ok(!text.includes('<img'));
@@ -220,4 +230,193 @@ test('command line: decision, coverage, NUL-separated input', () => {
   assert.deepEqual([gap.status, gap.stdout.toString()], [1, 'newdir/x\n']);
   fs.writeFileSync(file, 'not json');
   assert.equal(spawnSync('node', [cli, '--coverage', '--risk', file], {input: 'docs/a.md\n'}).status, 1);
+});
+
+// ---- Findings of the security review ----
+
+test('F1: a line terminator in a path cannot dodge a rule or the protected floor', () => {
+  const m = (glob, file) => globToRegExp(glob).test(file);
+  for (const ch of ['\n', '\r', ' ', ' ', '\u0085', '\0']) {
+    assert.ok(m('.github/**', `.github/x${ch}y/a.md`), `** matches ${JSON.stringify(ch)}`);
+    assert.ok(m('docs/*', `docs/a${ch}b`));
+    assert.ok(m('**/*.md', `a${ch}b/c${ch}.md`));
+    const d = decide([`.github/x${ch}y/a.md`, `docs/a${ch}.md`]);
+    assert.deepEqual([d.status, d.reasons, d.tier, d.agent_merge_allowed], ['fallback', ['unsafe-path'], 3, false]);
+    assert.deepEqual(d.paths.map((p) => [p.tier, p.fallback]), [[3, 'unsafe-path'], [3, 'unsafe-path']]);
+    assert.deepEqual(coverage(risk(RULES), tiers, [`docs/a${ch}.md`]), [`docs/a${ch}.md`]);
+  }
+  for (const file of ['docs/‮gnp.md', 'docs/a​b.md', 'docs/﻿a.md', 'docs/\ud800.md', 'docs/a�.md', 'docs//a.md', 'docs/../a.md',
+    './docs/a.md', '/docs/a.md', 'docs/a.md/'])
+    assert.ok(isUnsafePath(file), JSON.stringify(file));
+  for (const file of ['docs/a b.md', 'docs/éè 中文.md', 'docs/😀.md', 'a/.hidden/..b', 'docs/a...md'])
+    assert.ok(!isUnsafePath(file), JSON.stringify(file));
+  // A pattern cannot carry them either.
+  for (const glob of ['docs/a\nb', 'docs/ /**', 'docs/‮*'])
+    assert.throws(() => globToRegExp(glob));
+});
+
+test('F6: no pattern takes long to match, and a file is bounded in size', () => {
+  const start = process.hrtime.bigint();
+  const stars = '*a'.repeat(20) + '*b';
+  assert.equal(globToRegExp(`docs/${stars}`).test('docs/' + 'a'.repeat(80)), false);
+  assert.equal(globToRegExp(`docs/${stars}`).test('docs/' + 'a'.repeat(80) + 'b'), true);
+  const deep = '**/'.repeat(12) + 'b';
+  assert.equal(globToRegExp(deep).test('a/'.repeat(60) + 'c'), false);
+  assert.equal(globToRegExp(deep).test('a/'.repeat(60) + 'b'), true);
+  const mixed = Array(12).fill('**/*a*a*a').join('/') + '/b';
+  assert.equal(globToRegExp(mixed).test(Array(200).fill('aaaaaaaaaaaaaaaaaaaa').join('/') + '/c'), false);
+  const text = risk([{path: `docs/${stars}`, tier: 0, owner: '@a'}, {path: `docs/${deep}`, tier: 0, owner: '@a'}]);
+  assert.equal(resolve(text, tiers, Array.from({length: 500}, (_, i) => `docs/${'a'.repeat(80)}/${'a/'.repeat(60)}${i}`)).tier, 3);
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  assert.ok(ms < 500, `${ms} ms`);
+  // Limits checked when the file is read.
+  assert.throws(() => parseRisk(risk([{path: 'a/' + 'b'.repeat(300), tier: 0, owner: '@a'}]), tiers), /bad path pattern/);
+  assert.throws(() => parseRisk(risk(Array.from({length: 2001}, (_, i) => ({path: `a/${i}`, tier: 0, owner: '@a'}))), tiers), /rules must be/);
+  assert.throws(() => parseRisk('#' + ' '.repeat(1 << 20) + '\n' + risk(RULES), tiers), /too large/);
+  // A time budget stops the work with an error instead of running on.
+  assert.throws(() => coverage(risk(RULES), tiers, Array(5000).fill('docs/a.md'), {deadline: Date.now() - 1}), /time budget/);
+});
+
+test('matcher: the same answers as the patterns promise, on awkward cases', () => {
+  const m = (glob, file) => globToRegExp(glob).test(file);
+  assert.ok(m('a/**/b/**/c', 'a/b/c'));
+  assert.ok(m('a/**/b/**/c', 'a/x/b/b/y/c'));
+  assert.ok(!m('a/**/b/**/c', 'a/x/c'));
+  assert.ok(m('a/**/**/b', 'a/b'));
+  assert.ok(m('**/a/**', 'a/x'));
+  assert.ok(!m('**/a/**', 'a'));
+  assert.ok(m('*a*b*', 'xaxbx'));
+  assert.ok(m('*a*b*', 'ab'));
+  assert.ok(!m('*a*b*', 'ba'));
+  assert.ok(m('a*', 'a'));
+  assert.ok(!m('a*b', 'a'));
+  assert.ok(m('a.*', 'a.b.c'));
+  assert.ok(!m('a.*', 'axb'));
+  assert.ok(m('a/*/c', 'a/b/c'));
+  assert.ok(!m('a/*/c', 'a/c'));
+  assert.ok(m('a/*', 'a/$^()|+.'));
+});
+
+test('F8: a pattern not tied to a top-level name refines, it does not classify', () => {
+  const text = risk([{path: '*', tier: 3, owner: '@root'}, {path: 'docs/**', tier: 1, owner: '@docs'},
+    {path: '**/*.md', tier: 0, owner: '@md'}, {path: '*/README.md', tier: 0, owner: '@md'}, {path: '**/CLAUDE.md', tier: 2}]);
+  const d = resolve(text, tiers, ['newdir/a.md', 'newdir/README.md', 'newdir/CLAUDE.md', 'new/deep/er/x.md']);
+  assert.deepEqual([d.status, d.reasons, d.tier, d.agent_merge_allowed], ['fallback', ['unclassified-paths'], 3, false]);
+  assert.equal(d.unclassified.length, 4);
+  assert.deepEqual(d.paths.map((p) => [p.tier, p.pattern]), Array(4).fill([3, null]));
+  // Inside a classified area they still refine.
+  const inside = resolve(text, tiers, ['docs/a.md', 'docs/CLAUDE.md', 'docs/a.ts', 'top.txt', 'TOP.md']);
+  assert.deepEqual(inside.paths.map((p) => [p.tier, p.owner]), [[0, '@md'], [2, '@md'], [1, '@docs'], [3, '@root'], [0, '@md']]);
+  assert.deepEqual(coverage(text, tiers, ['newdir/a.md', 'docs/a.md', 'top.txt']), ['newdir/a.md']);
+});
+
+test('F9: a repeated key is refused, in a rule and at the top', () => {
+  const rule = '{"path": "a/**", "tier": 3, "owner": "@a", "tier": 0}';
+  const bad = [`{"version": 1, "rules": [${rule}]}`,
+    '{"version": 1, "rules": [{"path": "b/**", "tier": 3, "owner": "@a"}], "rules": [{"path": "a/**", "tier": 0, "owner": "@a"}]}',
+    '{"version": 1, "rules": [{"path": "a/**", "tier": 3, "owner": "@a", "\\u0074ier": 0}]}',
+    '{"version": 1, "rules": [{"path": "a/**", "tier": 0, "owner": "@a"}], "samples": [{"path": "a/b", "min_tier": 0, "path": "c"}]}'];
+  for (const text of bad) {
+    const d = resolve(text, tiers, ['a/x']);
+    assert.deepEqual([d.status, d.tier, d.agent_merge_allowed], ['fallback', 3, false], text);
+    assert.match(d.reasons[0], /^risk-file-invalid: key ".*" is repeated/);
+  }
+  // The same key in two objects, and a key that is also a value, are fine.
+  assert.equal(parseRisk('{"version": 1, "rules": [{"path": "a/**", "tier": 0, "owner": "@a", "note": "tier"}, {"path": "b/**", "tier": 0, "owner": "@a"}]}', tiers).length, 2);
+});
+
+test('samples: a file whose rules put a sample below its tier is invalid', () => {
+  const rules = [{path: 'server/**', tier: 2, owner: '@s'}, {path: 'server/auth.dart', tier: 3}, {path: 'server/test/**', tier: 0, agent_merge: false}];
+  const samples = [{path: 'server/auth.dart', min_tier: 3, note: 'request authentication'}, {path: 'server/test/auth_test.dart', min_tier: 0, agent_merge: false}];
+  const text = (r, s) => JSON.stringify({version: 1, rules: r, samples: s});
+  assert.equal(resolve(text(rules, samples), tiers, ['server/a.dart']).tier, 2);
+  // A later rule lowers the sample: every path is tier 3 until the file is fixed.
+  const lowered = resolve(text([...rules, {path: 'server/*.dart', tier: 1}], samples), tiers, ['server/a.dart']);
+  assert.deepEqual([lowered.status, lowered.tier], ['fallback', 3]);
+  assert.match(lowered.reasons[0], /sample 1: server\/auth.dart is tier 1 by rule 4 \(server\/\*.dart\), must be at least 3/);
+  const merged = resolve(text([...rules, {path: 'server/test/auth*', tier: 0}], samples), tiers, ['server/a.dart']);
+  assert.match(merged.reasons[0], /sample 2: .* may be merged by an agent/);
+  assert.throws(() => coverage(text(rules, [{path: 'server/a.dart', min_tier: 3}]), tiers, ['server/a.dart']));
+  for (const s of [[{path: 'a'}], [{path: 'a', min_tier: 5}], [{path: 'a\nb', min_tier: 0}], [{path: 'a', min_tier: 0, tier: 1}], {}, [{path: 'a', min_tier: 0, agent_merge: true}]])
+    assert.throws(() => parseRisk(text(rules, s), tiers), JSON.stringify(s));
+});
+
+test('links: a changed symbolic link or submodule is tier 3', () => {
+  const d = decide([{path: 'docs/a.md', mode: '100644'}, {path: 'docs/link.md', mode: '120000'}]);
+  assert.deepEqual([d.status, d.reasons, d.tier, d.agent_merge_allowed], ['fallback', ['link-changed'], 3, false]);
+  assert.deepEqual(d.paths.map((p) => [p.tier, p.fallback, p.pattern]), [[0, null, '**/*.md'], [3, 'link-changed', '**/*.md']]);
+  assert.equal(decide([{path: 'docs/sub', mode: '160000'}]).tier, 3);
+  assert.equal(decide([{path: 'docs/run.sh', mode: '100755'}]).tier, 0);
+});
+
+test('reasons that only forbid a merge by an agent, and reasons given by the caller', () => {
+  const blocked = decide(['docs/a.md'], {block: ['base-not-default']});
+  assert.deepEqual([blocked.status, blocked.tier, blocked.agent_merge_allowed, blocked.reasons], ['ok', 0, false, ['base-not-default']]);
+  const moved = decide(['docs/a.md'], {fallback: ['inputs-changed']});
+  assert.deepEqual([moved.status, moved.tier, moved.agent_merge_allowed, moved.reasons], ['fallback', 3, false, ['inputs-changed']]);
+});
+
+test('F10: the comment has one row per tier, rule and owner', () => {
+  const d = decide(['packages/Chem/a.ts', 'packages/Bio/a.ts', 'packages/Bio/b.ts', 'docs/link.md'].map((p) =>
+    ({path: p, mode: p.includes('link') ? '120000' : '100644'})), {block: ['base-not-default']});
+  Object.assign(d, {declared_tier: null, tier_mismatch: null, base_is_default: false,
+    pull_request: {base_ref: 'side', default_branch: 'master', risk_sha: 'abcdef1234', head_sha: 'f00ba4f00ba4', number: 1},
+    proposed_risk_file: {valid: null, error: 'could not read it: HTTP 502', unclassified_count: null, unclassified: []}});
+  const text = render(d);
+  assert.ok(text.includes('| 1 | `@pkg` | `packages/**` | 2: `packages/Bio/a.ts`, `packages/Bio/b.ts` |'));
+  assert.ok(text.includes('| 1 | `@chem` | `packages/Chem/**` | 1: `packages/Chem/a.ts` |'));
+  assert.ok(text.includes('`**/*.md` **link-changed**'));
+  assert.ok(text.includes('`side` is not the default branch (`master`)'));
+  assert.ok(text.includes('was not checked (`could not read it: HTTP 502`)'));
+  assert.ok(!text.includes('invalid or missing'));
+});
+
+test('command line: file modes, empty input', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-'));
+  const file = path.join(dir, 'RISK.yaml');
+  fs.writeFileSync(file, risk(RULES));
+  const cli = path.join(__dirname, 'resolve.js');
+  const run = (args, input) => spawnSync('node', [cli, '--risk', file, ...args], {input});
+  // No paths: a failed `git diff` upstream must not read as "tier 0".
+  assert.equal(run([], '').status, 1);
+  assert.equal(run(['--coverage'], '').status, 1);
+  const empty = JSON.parse(run(['--allow-empty'], '').stdout);
+  assert.deepEqual([empty.tier, empty.agent_merge_allowed, empty.reasons], [0, false, ['no-changes']]);
+  // git ls-files -s -z
+  const staged = '100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 0\tdocs/a.md\0' + '120000 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 0\tdocs/l i\tnk\0';
+  const s = JSON.parse(run(['-s', '-z'], staged).stdout);
+  assert.deepEqual(s.paths.map((p) => [p.path, p.fallback]), [['docs/a.md', null], ['docs/l i\tnk', 'unsafe-path']]);
+  const cov = run(['--coverage', '-s', '-z'], staged.replace('l i\tnk', 'link'));
+  assert.deepEqual([cov.status, /1 links .*docs\/link/.test(cov.stderr.toString())], [0, true]);
+  // git diff --raw -z: added link, deleted link, rename, type change, plain change
+  const z = '0'.repeat(7);
+  const raw = [`:000000 120000 ${z} ${z} A`, 'docs/new-link', `:120000 000000 ${z} ${z} D`, 'docs/old-link',
+    `:100644 100644 ${z} ${z} R100`, 'server/migrations/1.sql', 'docs/1.md', `:120000 100644 ${z} ${z} T`, 'docs/was-link',
+    `:100644 100755 ${z} ${z} M`, 'docs/a.md', ''].join('\0');
+  const r = JSON.parse(run(['--raw'], raw).stdout);
+  assert.deepEqual(r.paths.map((p) => [p.path, p.change, p.tier, p.fallback]), [['docs/new-link', 'added', 3, 'link-changed'],
+    ['docs/old-link', 'removed', 3, 'link-changed'], ['server/migrations/1.sql', 'renamed-from', 3, null], ['docs/1.md', 'renamed', 0, null],
+    ['docs/was-link', 'modified', 3, 'link-changed'], ['docs/a.md', 'modified', 0, null]]);
+  assert.equal(run(['--raw'], 'docs/a.md\0').status, 2);
+  assert.equal(run(['-s'], 'docs/a.md\n').status, 2);
+});
+
+test('owners: manifest authors against RISK.yaml, and the first-match rules for other tools', () => {
+  const text = risk([{path: 'packages/**', tier: 1, owner: '@pkg'}, {path: 'packages/Chem/**', owner: '@chem'},
+    {path: 'packages/Old/**', owner: '@heir', note: 'the manifest names Ann, who left'}, {path: '**/*.md', tier: 0}]);
+  const authors = {'ann@x.io': 'ann', 'Chem Person': 'chem', 'team@x.io': null};
+  const manifests = [{path: 'packages/Chem/package.json', author: 'Chem Person'},
+    {path: 'packages/Old/package.json', author: {name: 'Ann', email: 'Ann@x.io'}},
+    {path: 'packages/New/package.json', author: 'Ann <ann@x.io>'},
+    {path: 'packages/Who/package.json', author: 'Stranger <s@x.io>'},
+    {path: 'packages/Team/package.json', author: {name: 'Team', email: 'team@x.io'}},
+    {path: 'packages/None/package.json', author: undefined}];
+  const problems = owners.check(text, tiers, manifests, authors);
+  assert.equal(problems.length, 2);
+  assert.match(problems[0], /^packages\/New\/package.json: author is @ann, RISK.yaml says @pkg \(packages\/\*\*\)/);
+  assert.match(problems[1], /^packages\/Who\/package.json: author "Stranger <s@x.io>" is not in authors.json/);
+  assert.deepEqual(ownerRules(text, tiers).map((r) => [r.pattern, r.owner]),
+    [['packages/Old/**', '@heir'], ['packages/Chem/**', '@chem'], ['packages/**', '@pkg']]);
+  assert.deepEqual(owners.emit(text, tiers, 'public/', {heir1: {github: 'heir'}})[0], {pattern: 'public/packages/Old/**', owner: 'heir1'});
+  assert.deepEqual(owners.emit(text, tiers, '', null)[2], {pattern: 'packages/**', owner: 'pkg'});
 });

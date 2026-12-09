@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 'use strict';
-// GitHub Actions side of the risk tier report, run by .github/workflows/risk-tier.yaml.
-// Pull request: resolves the tier of the changed paths against RISK.yaml of the base branch, writes
-// risk-tier.json, the job summary and one maintained comment. Push: checks that RISK.yaml classifies every path.
+// GitHub Actions side of the risk tier report, run by .github/workflows/risk-tier.yaml on a pull request.
+// Resolves the tier of the changed paths against RISK.yaml of the base branch, writes risk-tier.json, the job
+// summary and one maintained comment.
 // Everything of the pull request is read through the API as data; none of its code is checked out or run.
 
 const fs = require('fs');
-const {resolve, coverage, declaredTier, loadTiers} = require('./resolve.js');
+const {resolve, coverage, declaredTier, loadTiers, BudgetError} = require('./resolve.js');
 
 const MARKER = '<!-- datagrok-risk-tier -->';
 const RISK_FILE = 'RISK.yaml';
 const REVIEW_TEXT = {agent: 'a second agent', human_or_agent: 'a human or a second agent', human: 'a human'};
+// The whole report, and the check of the RISK.yaml a pull request proposes, each stop after this long.
+const BUDGET_MS = 30000;
+const PROPOSED_BUDGET_MS = 5000;
 const api = process.env.GITHUB_API_URL || 'https://api.github.com';
 const repo = process.env.GITHUB_REPOSITORY;
 
@@ -24,6 +27,7 @@ async function gh(url, options = {}) {
       'user-agent': 'datagrok-risk-tier',
     },
     body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(20000),
   });
   if (options.optional && response.status === 404)
     return undefined;
@@ -45,20 +49,27 @@ async function pages(url, limit = 30) {
 
 const riskAt = (sha) => gh(`contents/${RISK_FILE}?ref=${sha}`, {raw: true, optional: true});
 
-// Every path of a commit, or null when GitHub truncates the tree.
+// Path -> file mode for every file of a commit, or null when GitHub truncates the tree.
 async function treeAt(sha) {
   const tree = await gh(`git/trees/${sha}?recursive=1`);
-  return tree.truncated ? null : tree.tree.filter((e) => e.type !== 'tree').map((e) => e.path);
+  return tree.truncated ? null : new Map(tree.tree.filter((e) => e.type !== 'tree').map((e) => [e.path, e.mode]));
 }
 
-// Text that came from the pull request, made inert for Markdown: no formatting, no mentions, no HTML.
-const code = (text) => '`' + String(text).replace(/[`|<>\r\n]/g, '?').slice(0, 200) + '`';
+// Text that came from the pull request, made inert for Markdown: no formatting, no mentions, no HTML, one line.
+const inert = (text) => String(text).replace(/[`|<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, '?').slice(0, 200);
+const code = (text) => '`' + inert(text) + '`';
 const short = (sha) => String(sha).slice(0, 7);
 
 function render(d) {
-  const lines = [MARKER, `### Risk tier ${d.tier}: review by ${REVIEW_TEXT[d.required_review]}`, ''];
+  const pr = d.pull_request;
+  const lines = [MARKER, `### Risk tier ${d.tier}: review by ${REVIEW_TEXT[d.required_review]}`, '',
+    `For ${code(short(pr.head_sha))} on ${code(pr.base_ref)}. A later commit needs a later report.`, ''];
   if (d.status === 'fallback')
     lines.push(`**Treated as tier 3, the safest answer:** ${d.reasons.map(code).join(', ')}.`, '');
+  if (d.base_is_default === false) {
+    lines.push(`**${code(pr.base_ref)} is not the default branch (${code(pr.default_branch)}):** its ` +
+      `\`${RISK_FILE}\` is not the reviewed one, so no merge by an agent.`, '');
+  }
   lines.push(`Risk note: ${d.risk_note_required ? 'required' : 'not required'}. ` +
     `Merge by an agent without a human: ${d.agent_merge_allowed ? 'allowed' : 'not allowed'}.`);
   if (d.declared_tier === null)
@@ -67,9 +78,11 @@ function render(d) {
     lines.push(`**The description declares tier ${d.declared_tier}, the changed paths give tier ${d.tier}.**`);
   else
     lines.push(`The description declares the same tier.`);
+  if (d.paths.length === 0)
+    lines.push('The pull request changes no files.');
   const groups = new Map();
   for (const p of d.paths) {
-    const key = `${p.tier}|${p.pattern}`;
+    const key = JSON.stringify([p.tier, p.pattern, p.owner, p.fallback]);
     if (!groups.has(key))
       groups.set(key, {...p, files: []});
     groups.get(key).files.push(p.path);
@@ -78,78 +91,115 @@ function render(d) {
   if (rows.length) {
     lines.push('', '| Tier | Owner | Rule | Paths |', '|---|---|---|---|');
     for (const g of rows.slice(0, 30)) {
-      lines.push(`| ${g.tier} | ${g.owner ? code(g.owner) : 'none'} | ` +
-        `${g.pattern === null ? '**unclassified**' : code(g.pattern) + (g.floor ? ' (protected path)' : '')} | ` +
+      const rule = g.fallback === 'unclassified-paths' ? '**unclassified**'
+        : (g.pattern === null ? '' : code(g.pattern)) + (g.floor ? ' (protected path)' : '') +
+          (g.fallback ? ` **${g.fallback}**` : '');
+      lines.push(`| ${g.tier} | ${g.owner ? code(g.owner) : 'none'} | ${rule} | ` +
         `${g.files.length}: ${g.files.slice(0, 3).map(code).join(', ')}${g.files.length > 3 ? ', ...' : ''} |`);
     }
     if (rows.length > 30)
-      lines.push(`| | | | ${rows.length - 30} more rules: see the \`risk-tier\` artifact |`);
+      lines.push(`| | | | ${rows.length - 30} more rows: see the \`risk-tier\` artifact |`);
   }
   const proposed = d.proposed_risk_file;
   if (proposed) {
-    lines.push('', proposed.valid
-      ? `This pull request changes \`${RISK_FILE}\`: its version is valid and leaves ${proposed.unclassified_count === null ?
-        'an unknown number of' : proposed.unclassified_count} paths unclassified` +
-        `${proposed.unclassified.length ? ': ' + proposed.unclassified.slice(0, 10).map(code).join(', ') : ''}.`
-      : `**This pull request leaves \`${RISK_FILE}\` invalid or missing:** ${code(proposed.error)}. ` +
-        'Every later pull request would be treated as tier 3.');
+    lines.push('', proposed.valid === null
+      ? `This pull request changes \`${RISK_FILE}\`: its version was not checked (${code(proposed.error)}).`
+      : proposed.valid
+        ? `This pull request changes \`${RISK_FILE}\`: its version is valid and leaves ${proposed.unclassified_count === null ?
+          'an unknown number of' : proposed.unclassified_count} paths unclassified` +
+          `${proposed.unclassified.length ? ': ' + proposed.unclassified.slice(0, 10).map(code).join(', ') : ''}.`
+        : `**This pull request leaves \`${RISK_FILE}\` invalid or missing:** ${code(proposed.error)}. ` +
+          'Every later pull request would be treated as tier 3.');
   }
-  lines.push('', `<sub>Paths are judged by \`${RISK_FILE}\` of \`${d.pull_request.base_ref.replace(/[`|<>\r\n]/g, '?')}\` ` +
-    `at ${short(d.pull_request.risk_sha)}, not by the copy in this pull request. Report only. ` +
+  lines.push('', `<sub>Paths are judged by \`${RISK_FILE}\` of ${code(pr.base_ref)} ` +
+    `at ${short(pr.risk_sha)}, not by the copy in this pull request. Report only. ` +
     `[How it works](https://github.com/datagrok-ai/.github/blob/main/risk/README.md)</sub>`);
   return lines.join('\n') + '\n';
 }
 
+// The RISK.yaml a pull request proposes: valid or not, and what it leaves unclassified. `valid` stays null when
+// the check itself could not run: that is not the file's fault.
+async function checkProposed(sha, tree, tiers) {
+  const proposed = {valid: null, error: null, unclassified_count: null, unclassified: []};
+  let text;
+  try {
+    text = await riskAt(sha);
+  } catch (e) {
+    proposed.error = `could not read it: ${e.message}`;
+    return proposed;
+  }
+  try {
+    const missing = coverage(text, tiers, tree ? [...tree.keys()] : [], {deadline: Date.now() + PROPOSED_BUDGET_MS});
+    proposed.valid = true;
+    if (tree) {
+      proposed.unclassified_count = missing.length;
+      proposed.unclassified = missing.slice(0, 50);
+    }
+  } catch (e) {
+    if (e instanceof BudgetError)
+      proposed.error = `it took more than ${PROPOSED_BUDGET_MS / 1000} s to check`;
+    else {
+      proposed.valid = false;
+      proposed.error = e.message;
+    }
+  }
+  return proposed;
+}
+
 async function pullRequest(event, tiers) {
+  const deadline = Date.now() + BUDGET_MS;
   const number = event.pull_request.number;
   const pr = await gh(`pulls/${number}`);
   const base = await gh(`git/ref/heads/${pr.base.ref.split('/').map(encodeURIComponent).join('/')}`);
   const riskSha = base.object.sha;
+  const riskText = await riskAt(riskSha);
   const files = await pages(`pulls/${number}/files`);
+  // File modes show symbolic links and submodules; the list of files does not carry them.
+  const headTree = await treeAt(pr.head.sha);
+  const baseTree = await treeAt(pr.base.sha);
   const changes = [];
   for (const f of files) {
-    changes.push({path: f.filename, change: f.status});
+    const tree = f.status === 'removed' ? baseTree : headTree;
+    changes.push({path: f.filename, change: f.status, mode: tree ? tree.get(f.filename) : undefined});
     if (f.previous_filename)
-      changes.push({path: f.previous_filename, change: 'renamed-from'});
+      changes.push({path: f.previous_filename, change: 'renamed-from', mode: baseTree ? baseTree.get(f.previous_filename) : undefined});
   }
-  // The API lists at most 3000 files; a push between the two calls also shows up as a difference.
+  // The decision is for the head and the base it was computed from: if either moved meanwhile, there is none.
+  const now = await gh(`pulls/${number}`);
+  const fallback = [];
+  if (now.head.sha !== pr.head.sha || now.base.sha !== pr.base.sha || now.base.ref !== pr.base.ref)
+    fallback.push('inputs-changed');
+  if (!headTree || !baseTree)
+    fallback.push('file-modes-unknown');
+  // The API lists at most 3000 files.
   const incomplete = files.length !== pr.changed_files;
-  const decision = resolve(await riskAt(riskSha), tiers, changes, {incomplete});
+  const defaultBranch = pr.base.repo.default_branch;
+  const baseIsDefault = pr.base.ref === defaultBranch;
+  // A branch other than the default one can carry any RISK.yaml: whoever can push a branch can write it.
+  const decision = resolve(riskText, tiers, changes, {incomplete, fallback, deadline, block: baseIsDefault ? [] : ['base-not-default']});
+  decision.base_is_default = baseIsDefault;
   decision.declared_tier = declaredTier(pr.body);
   decision.tier_mismatch = decision.declared_tier === null ? null : decision.declared_tier !== decision.tier;
   decision.pull_request = {
-    repository: repo, number, base_ref: pr.base.ref, risk_sha: riskSha, head_sha: pr.head.sha,
-    changed_files: pr.changed_files, listed_files: files.length,
+    repository: repo, number, base_ref: pr.base.ref, default_branch: defaultBranch, base_sha: pr.base.sha,
+    risk_sha: riskSha, head_sha: pr.head.sha, changed_files: pr.changed_files, listed_files: files.length,
   };
-  if (changes.some((c) => c.path === RISK_FILE)) {
-    const proposed = {valid: true, error: null, unclassified_count: null, unclassified: []};
-    try {
-      const text = await riskAt(pr.head.sha);
-      const tree = await treeAt(pr.head.sha);
-      const missing = coverage(text, tiers, tree || []);
-      if (tree) {
-        proposed.unclassified_count = missing.length;
-        proposed.unclassified = missing.slice(0, 50);
-      }
-    } catch (e) {
-      proposed.valid = false;
-      proposed.error = e.message;
-    }
-    decision.proposed_risk_file = proposed;
-  }
+  if (changes.some((c) => c.path === RISK_FILE))
+    decision.proposed_risk_file = await checkProposed(pr.head.sha, headTree, tiers);
   fs.writeFileSync('risk-tier.json', JSON.stringify(decision, null, 2) + '\n');
   const {paths: _paths, ...summary} = decision;
   summary.unclassified = summary.unclassified.slice(0, 50);
   fs.appendFileSync(process.env.GITHUB_OUTPUT, `tier=${decision.tier}\nagent_merge_allowed=${decision.agent_merge_allowed}\n` +
-    `decision=${JSON.stringify(summary)}\n`);
+    `head_sha=${pr.head.sha}\ndecision=${JSON.stringify(summary)}\ncomputed=true\n`);
   const body = render(decision);
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, body);
   if (decision.tier_mismatch)
     console.log(`::warning title=Risk tier::The description declares tier ${decision.declared_tier}, the changed paths give tier ${decision.tier}`);
-  console.log(`Risk tier ${decision.tier} (${decision.status}), ${files.length} files, RISK.yaml at ${riskSha}`);
+  console.log(`Risk tier ${decision.tier} (${decision.status}${decision.reasons.length ? ': ' + decision.reasons.map(inert).join(', ') : ''}), ` +
+    `${files.length} files, head ${pr.head.sha}, RISK.yaml at ${riskSha}`);
   try {
     const comments = await pages(`issues/${number}/comments`);
-    const own = comments.find((c) => c.user.login === 'github-actions[bot]' && c.body.startsWith(MARKER));
+    const own = comments.find((c) => c.user && c.user.login === 'github-actions[bot]' && String(c.body).startsWith(MARKER));
     if (own && own.body === body)
       console.log(`Comment ${own.id} is up to date`);
     else if (own)
@@ -162,47 +212,25 @@ async function pullRequest(event, tiers) {
   }
 }
 
-async function push(tiers) {
-  const sha = process.env.GITHUB_SHA;
-  let problem = null;
-  let missing = [];
-  try {
-    const tree = await treeAt(sha);
-    if (!tree)
-      problem = 'the list of files is too long for the API: run the check on a checkout';
-    else
-      missing = coverage(await riskAt(sha), tiers, tree);
-  } catch (e) {
-    problem = e.message;
-  }
-  if (!problem && missing.length === 0) {
-    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${RISK_FILE} classifies every path.\n`);
-    return 0;
-  }
-  const text = problem ? `${RISK_FILE}: ${problem}` : `${missing.length} paths are not classified in ${RISK_FILE}`;
-  console.log(`::error title=Risk tier coverage::${text.replace(/[\r\n]/g, ' ')}`);
-  fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-    `**${text}**\n\n${missing.slice(0, 200).map((p) => `- ${code(p)}`).join('\n')}\n`);
-  return 1;
-}
-
 async function main() {
   const tiers = loadTiers();
   const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-  if (event.pull_request) {
-    try {
-      await pullRequest(event, tiers);
-    } catch (e) {
-      // Report only: an error here must not turn the pull request red. No decision is published, and no decision means tier 3.
-      console.log(`::warning title=Risk tier::Not computed: ${String(e.message).replace(/[\r\n]/g, ' ')}`);
-      fs.appendFileSync(process.env.GITHUB_OUTPUT, 'tier=3\nagent_merge_allowed=false\n');
-    }
-    return 0;
+  if (!event.pull_request) {
+    console.log('::error title=Risk tier::Not a pull request event');
+    return 1;
   }
-  return push(tiers);
+  try {
+    await pullRequest(event, tiers);
+  } catch (e) {
+    // Report only: an error here must not turn the pull request red. Nothing is written to the outputs, the
+    // workflow gives tier 3 for them and rewrites the comment: no decision means tier 3.
+    console.log(`::warning title=Risk tier::Not computed: ${String(e.message).replace(/[\r\n]/g, ' ')}`);
+    fs.rmSync('risk-tier.json', {force: true});
+  }
+  return 0;
 }
 
-module.exports = {render};
+module.exports = {render, inert};
 
 if (require.main === module)
   main().then((exitCode) => process.exitCode = exitCode);
