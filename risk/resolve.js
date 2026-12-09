@@ -13,7 +13,7 @@ const REVIEWS = ['agent', 'human_or_agent', 'human']; // weakest to strictest
 const PROTECTED = ['.github/**', 'RISK.yaml'];
 const OWNER = /^@[A-Za-z0-9][A-Za-z0-9-]*(\/[A-Za-z0-9._-]+)?$/;
 const TOP_KEYS = ['version', 'rules', 'samples'];
-const RULE_KEYS = ['path', 'tier', 'owner', 'review', 'agent_merge', 'note'];
+const RULE_KEYS = ['path', 'tier', 'owner', 'review', 'agent_merge', 'note', 'owner_note'];
 const SAMPLE_KEYS = ['path', 'min_tier', 'agent_merge', 'note'];
 // A file larger than this is refused, so that reading it always takes a bounded time.
 const LIMITS = {bytes: 1 << 20, rules: 2000, samples: 500, pattern: 256};
@@ -190,12 +190,14 @@ function parseRisk(text, tiers) {
       throw new Error(`${at}: agent_merge can only be false`);
     if (rule.note !== undefined && typeof rule.note !== 'string')
       throw new Error(`${at}: note must be text`);
+    if (rule.owner_note !== undefined && (typeof rule.owner_note !== 'string' || rule.owner_note.trim() === '' || rule.owner === undefined))
+      throw new Error(`${at}: owner_note must be text and goes with an owner`);
     const first = rule.path.split('/')[0];
     return {
       index: i + 1, pattern: rule.path, glob, regexp: {test: (file) => matchGlob(glob, file)},
       // A pattern that is not tied to one top-level name (`**/*.md`, `*/README.md`) only refines: see matchPath.
       refines: first.includes('*') && rule.path.includes('/'),
-      tier: tier ? rule.tier : null, owner: rule.owner || null, note: rule.note || null,
+      tier: tier ? rule.tier : null, owner: rule.owner || null, note: rule.note || null, owner_note: rule.owner_note || null,
       review: tier && (rule.review || tier.review), agent_merge: tier && (rule.agent_merge === false ? false : tier.agent_merge),
     };
   });
@@ -281,16 +283,28 @@ function resolve(riskText, tiers, changes, options = {}) {
   if (options.incomplete)
     reasons.push('changed-paths-incomplete');
   reasons.push(...(options.fallback || []));
-  const seen = new Set();
+  // A path listed more than once (a file that became a link is `removed`, then `added`) is one entry: the
+  // stricter of the two answers, so a link on either side counts.
+  const byPath = new Map();
   const paths = [];
   for (const entry of changes) {
     const change = typeof entry === 'string' ? {path: entry} : entry;
-    if (typeof change.path !== 'string' || change.path === '' || seen.has(change.path))
+    if (typeof change.path !== 'string' || change.path === '')
       continue;
-    seen.add(change.path);
     const m = matchPath(rules, tiers, change.path, {mode: change.mode, deadline: options.deadline});
-    paths.push({path: change.path, change: change.change || 'modified', tier: m.tier, owner: m.owner,
-      pattern: m.pattern, rule: m.rule, floor: m.floor, fallback: m.fallback, review: m.review, agent_merge: m.agent_merge});
+    const p = {path: change.path, change: change.change || 'modified', tier: m.tier, owner: m.owner,
+      pattern: m.pattern, rule: m.rule, floor: m.floor, fallback: m.fallback, review: m.review, agent_merge: m.agent_merge};
+    const earlier = byPath.get(change.path);
+    if (!earlier) {
+      byPath.set(change.path, p);
+      paths.push(p);
+    } else {
+      const change2 = earlier.change === p.change ? p.change : 'modified';
+      if (p.tier > earlier.tier || (p.tier === earlier.tier && p.fallback && !earlier.fallback))
+        Object.assign(earlier, p);
+      earlier.change = change2;
+      earlier.agent_merge = earlier.agent_merge && p.agent_merge;
+    }
   }
   const unclassified = paths.filter((p) => p.fallback === 'unclassified-paths').map((p) => p.path);
   if (!reasons.some((r) => r.startsWith('risk-file-invalid'))) {
@@ -337,15 +351,15 @@ function coverage(riskText, tiers, files, options = {}) {
 // The owner-giving rules in the order a first-match reader wants them: last rule first.
 function ownerRules(riskText, tiers) {
   return parseRisk(riskText, tiers).filter((r) => r.owner !== null).reverse()
-    .map((r) => ({pattern: r.pattern, owner: r.owner, note: r.note}));
+    .map((r) => ({pattern: r.pattern, owner: r.owner, note: r.note, owner_note: r.owner_note}));
 }
 
-// The owner RISK.yaml gives to each path, with the note of the rule that gave it.
+// The owner RISK.yaml gives to each path, with the owner_note of the rule that gave it.
 function ownersOf(riskText, tiers, files) {
   const rules = parseRisk(riskText, tiers);
   return files.map((file) => {
     const rule = rules.filter((r) => r.owner !== null && matchGlob(r.glob, file)).pop();
-    return {path: file, owner: rule ? rule.owner : null, pattern: rule ? rule.pattern : null, note: rule ? rule.note : null};
+    return {path: file, owner: rule ? rule.owner : null, pattern: rule ? rule.pattern : null, owner_note: rule ? rule.owner_note : null};
   });
 }
 
@@ -457,7 +471,7 @@ function main(argv) {
   return missing.length ? 1 : 0;
 }
 
-module.exports = {SCHEMA, PROTECTED, LIMITS, BudgetError, loadTiers, compileGlob, matchGlob, globToRegExp, isUnsafePath,
+module.exports = {SCHEMA, PROTECTED, LIMITS, LINK_MODES, BudgetError, loadTiers, compileGlob, matchGlob, globToRegExp, isUnsafePath,
   parseRisk, matchPath, resolve, coverage, ownerRules, ownersOf, declaredTier};
 
 if (require.main === module)

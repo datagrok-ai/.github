@@ -53,7 +53,8 @@ library, and any YAML tool reads it too. Nothing else of YAML is allowed.
 | `owner` | `@login` or `@datagrok-ai/team`: who answers for the path and is asked to review. One owner. |
 | `review` | Optional, with `tier`: `human_or_agent` or `human`, when stricter than the tier. |
 | `agent_merge` | Optional, with `tier`: `false`, when the tier would allow it. |
-| `note` | Optional: why. |
+| `note` | Optional: why the tier. |
+| `owner_note` | Optional, with `owner`: why the owner is not the author a package manifest names (a departure, a hand-over). The owners check accepts nothing else for that. |
 
 A rule gives a tier, an owner, or both. The file holds at most 2000 rules, a pattern at most 256
 characters, and a key may appear once in an object: a repeated key makes the file invalid.
@@ -103,6 +104,14 @@ The resolver then gives the safest answer: tier 3, review by a human, no merge b
 Two reasons leave the tier as computed, with status `ok`, and only forbid a merge by an agent:
 `base-not-default` (the pull request targets a branch other than the default one, whose `RISK.yaml`
 anyone with write access could have written) and `no-changes` (no changed paths).
+
+`base-not-default` is intended: a pull request into a release branch is never merged by an agent, whatever
+its tier. To allow it later for chosen branches, the resolver would judge such a pull request by the
+`RISK.yaml` of the default branch (the reviewed one) instead of the base branch, and `pr.js` would pass
+`base-not-default` only for branches outside a list kept in this repository; both are a change here, tier 3.
+
+A path listed twice by GitHub (a file that becomes a link or a submodule is `removed`, then `added`) is
+one entry with the stricter answer of the two; the file mode is read from both the base and the head.
 
 ## Resolver
 
@@ -231,8 +240,17 @@ tier 3.
 A pull request from a fork, and one from Dependabot, gets a read-only token on `pull_request`: the
 comment is skipped, the summary and the artifact stay.
 
+The callers in core, public and private still run on `pull_request`: `pull_request_target` is the
+target, but no run has verified it yet (it needs the caller on a default branch). Whether public
+repositories of the organization allow `pull_request_target` is an open point.
+
 ### Before anything merges by this report
 
+- Merge this repository first. Until the workflow is on `main`, a caller with `@main` fails with "workflow
+  file issue" and reports nothing. A `RISK.yaml` with `owner_note` is invalid for an older resolver, which
+  would then give tier 3 to every pull request of that repository.
+- Then switch the callers to `pull_request_target` and verify it with one real run per repository: a
+  pull request that edits the caller and `RISK.yaml` must be judged by the base copies of both.
 - Pin it. `@main` follows whatever is on `main` of this repository. After this workflow is merged, either
   set the `uses:` of every caller and its `ref` input to the merged commit SHA (with the version in a
   comment), or protect `main` here with required review. Until then, whoever can push to `main` here
@@ -253,7 +271,7 @@ node owners.js --emit --risk RISK.yaml --prefix public/ --people owners.json
 
 `--check` runs on every push to the default branch. [authors.json](authors.json) maps the e-mail or name
 in a manifest to a GitHub login: the one place for that. An owner may differ from the manifest author only
-when the rule that gives it is for that package and has a `note` that says why.
+when the rule that gives it is for that package and has an `owner_note` that says why; a `note` does not count.
 
 `--emit` prints `{pattern, owner}` rules in the shape of `rules` in `autofix/cfg/owners.json` of
 `datagrok-ai/ops-agents`; with `--people` the owner is the key of that file's `people`. Follow-up there,
