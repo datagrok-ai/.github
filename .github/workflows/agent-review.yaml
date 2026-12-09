@@ -11,7 +11,7 @@
 #     review:
 #       uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@MAIN_SHA
 #       with: {ref: MAIN_SHA, allowed_bots: 'datagrokci[bot]'}
-#       secrets: inherit # without it the environment's App key does not reach this workflow
+#       secrets: {CLAUDE_CODE_OAUTH_TOKEN: '${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}'}
 #       permissions: {contents: read, pull-requests: read}
 name: Agent review
 on:
@@ -27,6 +27,7 @@ on:
         default: ''
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: {required: true}
+      AGENT_REVIEW_APP_KEY: {required: false} # from environment agent-review
 
 permissions: {}
 
@@ -47,17 +48,14 @@ jobs:
       REPO: ${{ github.repository }}
       SHA: ${{ github.event.workflow_run.head_sha }}
       PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+      REVIEWER: datagrok-reviewer[bot] # the App of the setup above
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: datagrok-ai/.github, ref: '${{ inputs.ref }}', persist-credentials: false, sparse-checkout: risk}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: 24}
-      - id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with: {app-id: '${{ vars.AGENT_REVIEW_APP_ID }}', private-key: '${{ secrets.AGENT_REVIEW_APP_KEY }}', permission-pull-requests: write}
       - id: check
         env:
-          BOT: ${{ steps.app.outputs.app-slug }}[bot]
           BOTS: ${{ inputs.allowed_bots }}
         run: |
           set -euo pipefail
@@ -65,11 +63,14 @@ jobs:
           T=$RUNNER_TEMP
           [[ $PR =~ ^[0-9]+$ ]] || stop "no pull request"
           gh api "repos/$REPO/pulls/$PR" > "$T/pr.json"
-          jq -e --arg h "$SHA" --arg r "$REPO" --arg b "$BOT" --arg a "$BOTS" '.state == "open" and (.draft | not) and .head.sha == $h and .head.repo.full_name == $r
+          jq -e --arg h "$SHA" --arg r "$REPO" --arg b "$REVIEWER" --arg a "$BOTS" '.state == "open" and (.draft | not) and .head.sha == $h and .head.repo.full_name == $r
             and .user.login != $b and (.user.type != "Bot" or (.user.login | IN($a | split(",")[])))' "$T/pr.json" >/dev/null ||
             stop "closed, a draft, a fork, the reviewer's own or a bot's not allowed, or the head moved"
           # Another pull request of the same commit, into another base, could have started this run.
           [[ $(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.state == "open") | .number] | tostring') == "[$PR]" ]] || stop "not the only open pull request of $SHA"
+          [[ -z $(gh api --paginate "repos/$REPO/pulls/$PR/reviews" --jq ".[] | select(.state == \"APPROVED\" and .commit_id == \"$SHA\" and .user.login == \"$REVIEWER\") | .id") ]] || stop "already approved at ${SHA:0:7}"
+          # The first review's inline findings on this commit (the Claude workflow comments as github-actions[bot])
+          [[ -z $(gh api --paginate "repos/$REPO/pulls/$PR/comments" --jq ".[] | select(.commit_id == \"$SHA\" and .user.login == \"github-actions[bot]\") | .id") ]] || stop "the first review has findings"
           base=$(jq -r .base.sha "$T/pr.json")
           # Files and diff of the commit itself, not of whatever the head is by then.
           gh api "repos/$REPO/compare/$base...$SHA" --jq .files > "$T/files.json"
@@ -84,6 +85,7 @@ jobs:
           echo "$d"
           jq -e .agent_merge_allowed <<<"$d" >/dev/null || stop "$(jq -r '"risk tier \(.tier) \(.reasons)"' <<<"$d") needs a person"
           gh api -H 'Accept: application/vnd.github.diff' "repos/$REPO/compare/$base...$SHA" > pr.diff || stop "GitHub gave no diff"
+          [[ $(wc -l < pr.diff) -le 3000 ]] || stop "a diff of $(wc -l < pr.diff) lines is too large, needs a person"
           echo "tier=$(jq .tier <<<"$d")" >> "$GITHUB_OUTPUT"
       - id: claude
         if: steps.check.outputs.tier != ''
@@ -102,6 +104,10 @@ jobs:
             --permission-mode default
             --allowedTools Read
             --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","findings"],"properties":{"verdict":{"enum":["approve","request_changes"]},"findings":{"type":"array","items":{"type":"string"}}}}'
+      - id: app
+        if: steps.claude.outputs.structured_output != '' && fromJSON(steps.claude.outputs.structured_output).verdict == 'approve'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with: {app-id: '${{ vars.AGENT_REVIEW_APP_ID }}', private-key: '${{ secrets.AGENT_REVIEW_APP_KEY }}', permission-pull-requests: write}
       - if: steps.claude.outputs.structured_output != ''
         env:
           APP_TOKEN: ${{ steps.app.outputs.token }}
