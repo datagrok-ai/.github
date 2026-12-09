@@ -1,73 +1,71 @@
-# Submits the reviewer App's review from the verdict of the review run. Call on workflow_run from the default
-# branch. Runbook: merge-policy/gate/README.md
+# The reviewer App approves a pull request of tier 0-1 whose review run left a clean verdict for its head commit.
+# Runs on workflow_run from the default branch; never checks out the pull request. Caller: merge-policy/agent-review.
 name: Agent review
 on:
   workflow_call:
     inputs:
-      environment:
-        description: Environment of the calling repository that holds AGENT_REVIEW_APP_KEY; limit it to the default branch
-        type: string
-        default: agent-review
-      stand_in:
-        description: Sandboxes only. Let the workflow token submit the review when there is no App
-        type: boolean
-        default: false
       ref:
-        description: Branch, tag or commit of datagrok-ai/.github to take the code from; the same as after the @ of `uses`
+        description: Branch, tag or commit of datagrok-ai/.github to take the resolver from; the same as after the @ of `uses`
         type: string
         default: main
-    outputs:
-      pr:
-        description: The pull request the review run belongs to
-        value: ${{ jobs.submit.outputs.pr }}
-      submitted:
-        description: APPROVE or REQUEST_CHANGES when a review was submitted, empty otherwise
-        value: ${{ jobs.submit.outputs.submitted }}
+      stand_in:
+        description: Sandboxes only. The workflow token approves when there is no reviewer App
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
-  submit:
-    name: Submit the agent review
+  approve:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: ${{ !inputs.stand_in && inputs.environment || '' }}
+    environment: ${{ !inputs.stand_in && 'agent-review' || '' }}
     permissions:
-      contents: read        # RISK.yaml and the policy file of the base branch
-      pull-requests: write  # the review; with an App only the reads use this token
-      checks: read
-      statuses: read
-      actions: read         # the verdict artifact of the review run
-    outputs:
-      pr: ${{ steps.judge.outputs.pr }}
-      submitted: ${{ steps.judge.outputs.submitted }}
+      contents: read
+      pull-requests: write
+      actions: read
     steps:
-      - name: Get the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: datagrok-ai/.github
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - name: Get the verdict
-        continue-on-error: true   # a review that left no verdict submits nothing
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: agent-review-verdict
-          path: ${{ runner.temp }}/verdict
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-      - name: Token of the reviewer App
-        id: app
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: datagrok-ai/.github, ref: '${{ inputs.ref }}', persist-credentials: false, sparse-checkout: risk}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 24}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true # no verdict, no approval
+        with: {name: agent-review-verdict, path: '${{ runner.temp }}/verdict', run-id: '${{ github.event.workflow_run.id }}', github-token: '${{ github.token }}'}
+      - id: app
         if: ${{ !inputs.stand_in }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ vars.AGENT_REVIEW_APP_ID }}
-          private-key: ${{ secrets.AGENT_REVIEW_APP_KEY }}
-      - name: Judge and submit
-        id: judge
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
-          AGENT_REVIEW_APP_TOKEN: ${{ steps.app.outputs.token != '' }}
-          MERGE_POLICY_AGENT_MERGE: ${{ vars.MERGE_POLICY_AGENT_MERGE }}
-          VERDICT_FILE: ${{ runner.temp }}/verdict/verdict.json
-        run: node --version && node merge-policy/gate/verdict.js
+        with: {app-id: '${{ vars.AGENT_REVIEW_APP_ID }}', private-key: '${{ secrets.AGENT_REVIEW_APP_KEY }}'}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          V: ${{ runner.temp }}/verdict/verdict.json
+          T: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          stop() { echo "::notice title=Agent review::#$PR: $1, not approved"; exit 0; }
+          [[ -f $V && $PR =~ ^[0-9]+$ ]] || stop "no verdict or no pull request"
+          jq -e --arg h "$SHA" '.verdict == "approve" and .head_sha == $h and .findings == []' "$V" >/dev/null || stop "the verdict is not a clean approval of $SHA"
+          gh api "repos/$REPO/pulls/$PR" > "$T/pr.json"
+          jq -e --arg h "$SHA" --arg r "$REPO" '.state == "open" and .head.sha == $h and .head.repo.full_name == $r' "$T/pr.json" >/dev/null || stop "the head moved, or a fork"
+          lines=$(jq '.additions + .deletions' "$T/pr.json"); (( lines <= 400 )) || stop "$lines lines changed, more than 400"
+          base=$(jq -r .base.sha "$T/pr.json")
+          gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[]' | jq -s . > "$T/files.json"
+          gh api "repos/$REPO/git/trees/$SHA?recursive=1" > "$T/head.json"
+          gh api "repos/$REPO/git/trees/$base?recursive=1" > "$T/base.json"
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$REPO/contents/RISK.yaml?ref=$base" > "$T/RISK.yaml" || : > "$T/RISK.yaml"
+          d=$(node -e '
+            const fs = require("fs"), {decide, changesOf} = require("./risk/resolve.js"), t = process.argv[1], j = (f) => JSON.parse(fs.readFileSync(`${t}/${f}.json`));
+            const [pr, files, head, base] = ["pr", "files", "head", "base"].map(j), tree = (x) => x.truncated ? null : new Map(x.tree.map((e) => [e.path, e.mode]));
+            console.log(JSON.stringify(decide(fs.readFileSync(`${t}/RISK.yaml`, "utf8"), changesOf(files, tree(head), tree(base)),
+              {baseIsDefault: pr.base.ref === pr.base.repo.default_branch, complete: files.length === pr.changed_files && !head.truncated && !base.truncated})));' "$T")
+          echo "$d"
+          jq -e .agent_merge_allowed <<<"$d" >/dev/null || stop "risk tier $(jq .tier <<<"$d") needs a person"
+          # Bound to the checked commit: a later push leaves this approval stale.
+          GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$REPO/pulls/$PR/reviews" -f commit_id="$SHA" -f event=APPROVE \
+            -f body="Agent review of ${SHA:0:7}: no findings. Risk tier $(jq .tier <<<"$d"), $lines lines."
+          echo "::notice title=Agent review::#$PR approved at ${SHA:0:7}"

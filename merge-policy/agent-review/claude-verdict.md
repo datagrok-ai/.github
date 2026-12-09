@@ -40,8 +40,8 @@ has to leave a verdict. Three additions to the `claude` job, nothing else change
        retention-days: 5
    ```
 
-Then add [agent-review.yaml](agent-review.yaml) to the repository. The verdict is untrusted wherever it comes
-from: the job that reads it checks the commit, the tier, the author and the size itself.
+Then add [caller.yaml](caller.yaml) as `.github/workflows/agent-review.yaml`. The verdict is untrusted: the job that reads
+it checks the commit, the tier and the size itself.
 
 Not run: `structured_output` exists in `anthropics/claude-code-action` at the pinned commit (`action.yml`), but
 this change was not exercised with a model. The sandbox used a stand-in review that writes the same file.

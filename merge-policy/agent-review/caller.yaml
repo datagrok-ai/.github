@@ -1,0 +1,15 @@
+# .github/workflows/agent-review.yaml of a repository: runs from the default branch after the review workflow named below.
+name: Agent review
+on:
+  workflow_run:
+    workflows: [Claude]
+    types: [completed]
+permissions: {}
+jobs:
+  review:
+    uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@main
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    secrets: inherit
