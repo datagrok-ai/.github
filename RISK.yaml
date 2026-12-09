@@ -1,0 +1,5 @@
+# Risk tier of every path: "glob": tier, the last match wins, an unmatched path is tier 3. See risk/README.md.
+"*": 3
+"{risk,.github}/**": 3
+"README.md": 0
+"profile/**": 0
