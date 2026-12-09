@@ -1,5 +1,5 @@
 {
-  "name": "master: merge policy",
+  "name": "default branch: merge policy",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
@@ -8,32 +8,26 @@
         "~DEFAULT_BRANCH"
       ],
       "exclude": []
+    },
+    "repository_name": {
+      "include": [
+        "core",
+        "public",
+        "private",
+        ".github"
+      ],
+      "exclude": [],
+      "protected": false
     }
   },
   "bypass_actors": [
     {
-      "actor_id": "BYPASS_TEAM_ID",
-      "actor_type": "Team",
-      "bypass_mode": "pull_request"
-    },
-    {
-      "actor_id": "JENKINS_APP_ID",
-      "actor_type": "Integration",
-      "bypass_mode": "always"
-    },
-    {
-      "actor_id": 4595447,
-      "actor_type": "Integration",
+      "actor_id": null,
+      "actor_type": "DeployKey",
       "bypass_mode": "always"
     }
   ],
   "rules": [
-    {
-      "type": "deletion"
-    },
-    {
-      "type": "non_fast_forward"
-    },
     {
       "type": "pull_request",
       "parameters": {
