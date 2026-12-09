@@ -1,0 +1,43 @@
+# Advisory check that a pull request description fills in the fields of the organization's
+# template, .github/pull_request_template.md in this repository. It never fails: a finding is a
+# warning annotation plus a line in the run summary.
+# A repository turns it on with one job on `pull_request` (opened, edited, reopened, ready_for_review):
+#   uses: datagrok-ai/.github/.github/workflows/pr-description.yaml@main
+name: PR description
+on:
+  workflow_call:
+  pull_request:
+    types: [opened, edited, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: pr-description-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: PR description
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.user.type != 'Bot' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+      - name: Check the description
+        shell: bash
+        run: |
+          # The body is untrusted text: read from the event file, matched against patterns, never printed.
+          body=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | perl -0pe 's/<!--.*?(-->|\z)//gs')
+          missing=()
+          for field in Issue Summary Tests Changelog 'Risk tier' 'JS API' UI Author; do
+            value='[^[:space:]]'
+            [[ $field == 'Risk tier' ]] && value='[0-3]([^0-9]|$)'
+            grep -qE "^[-*] \*\*$field:\*\*[[:space:]]*$value" <<<"$body" || missing+=("$field")
+          done
+          if ((${#missing[@]} == 0)); then
+            echo 'PR description: OK' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          list=$(printf '%s, ' "${missing[@]}")
+          finding="Not filled in: ${list%, }. Fill in every field of the pull request template; write \`none\` where one does not apply. Risk tier is a number from 0 to 3."
+          echo "::warning title=PR description::$finding"
+          echo "**PR description:** $finding" >> "$GITHUB_STEP_SUMMARY"
