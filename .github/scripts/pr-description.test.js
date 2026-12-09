@@ -1,9 +1,16 @@
-// Run: node --test .github/scripts
+// Tests the script inside ../workflows/pr-description.yaml. Run: node --test .github/scripts/*.test.js
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { check } = require('./pr-description.js');
+const { execFileSync } = require('child_process');
+
+// The script is the heredoc between `<<'JS'` and `JS` in the workflow.
+const workflow = fs.readFileSync(path.join(__dirname, '..', 'workflows', 'pr-description.yaml'), 'utf8');
+const script = /<<'JS'\n([\s\S]*?)\n *JS\n/.exec(workflow)[1];
+const check = new Function('require', 'console', script + '\nreturn check;')(
+  () => ({ readFileSync: () => '{}' }), { log() {} });
 
 const template = fs.readFileSync(path.join(__dirname, '..', 'pull_request_template.md'), 'utf8');
 
@@ -134,10 +141,10 @@ const cases = [
 for (const [name, body, expected] of cases)
   test(name, () => assert.strictEqual(check(body).join(', '), expected));
 
-test('the command line reads the event file and prints only the names', () => {
-  const file = path.join(require('os').tmpdir(), `pr-description-${process.pid}.json`);
+test('the script reads the event file and prints only the names', () => {
+  const file = path.join(os.tmpdir(), `pr-description-${process.pid}.json`);
   fs.writeFileSync(file, JSON.stringify({ pull_request: { body: change('Closes #12', 'none') + '\nSECRET-TEXT' } }));
-  const out = require('child_process').execFileSync(process.execPath, [path.join(__dirname, 'pr-description.js'), file], { encoding: 'utf8' });
+  const out = execFileSync(process.execPath, ['-'], { input: script, encoding: 'utf8', env: { GITHUB_EVENT_PATH: file } });
   fs.unlinkSync(file);
   assert.strictEqual(out, 'Issue\n');
 });

@@ -1,11 +1,11 @@
-# Unit tests of the scripts the shared workflows run.
+# Unit tests of the scripts inside the shared workflows.
 name: Tests
 on:
   pull_request:
-    paths: ['.github/scripts/**', '.github/pull_request_template.md', '.github/workflows/tests.yaml']
+    paths: ['.github/scripts/**', '.github/pull_request_template.md', '.github/workflows/**']
   push:
     branches: [main]
-    paths: ['.github/scripts/**', '.github/pull_request_template.md', '.github/workflows/tests.yaml']
+    paths: ['.github/scripts/**', '.github/pull_request_template.md', '.github/workflows/**']
 
 permissions:
   contents: read
