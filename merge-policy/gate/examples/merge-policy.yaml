@@ -1,23 +1,14 @@
-# .github/workflows/merge-policy.yaml of a private repository (core, private).
-# Runs the default branch's copy of this file for every event: nothing here comes from the pull request.
-# `mode: report` needs nothing else. `mode: enforce` needs the merge-policy App (see the README, Activation).
+# .github/workflows/merge-policy.yaml of a private repository (core, private). `public`: see the ping example.
 name: Merge policy
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft, closed]
   workflow_run:
-    # The ping carries reviews. List here, by their `name:`, every workflow whose checks .github/merge-policy.json
-    # requires: its completion is what lets a pull request that waits for them pass. A workflow missing from this
-    # list leaves the pull request pending until the sweep below.
+    # The ping carries reviews; also list every workflow whose checks the policy file requires.
     workflows: [Merge policy ping, CI]
     types: [completed]
-  push:
-    # The rules changed: every open pull request is decided again.
-    branches: [master]
-    paths: [RISK.yaml, .github/merge-policy.json]
   schedule:
     - cron: '17 5 * * *'      # the audit, for merges whose event was missed
-    - cron: '7,37 * * * *'    # the sweep: every open pull request without a pass is decided again
   workflow_dispatch:
     inputs:
       pr:
@@ -30,8 +21,7 @@ on:
 
 permissions: {}
 
-# One run at a time per head commit, in the order of the events; runs of other groups (push, manual, the sweep) are
-# ordered by the gate itself: it reads again when another run posted while it was reading.
+# One run at a time per head commit.
 concurrency:
   group: merge-policy-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.pr || github.run_id }}-${{ github.event.action == 'closed' || github.event.schedule == '17 5 * * *' || inputs.audit }}
 

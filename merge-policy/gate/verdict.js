@@ -1,11 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// The trusted half of the second-agent review, run by .github/workflows/agent-review.yaml from the default branch.
-// The review itself (a model reading the pull request) runs elsewhere, without this job's credential, and leaves a
-// verdict file. That file is untrusted: the pull request can talk the model into writing anything. This job takes
-// from it one word (approve, request_changes or comment) and a summary to quote, and checks everything else itself:
-// which pull request, which commit, its risk tier, who wrote it, how big it is. Then it submits the review as the
-// reviewer App, pinned to the commit.
+// Submits the reviewer App's review from an untrusted verdict file: only its word is taken, everything else is checked here.
 
 const fs = require('fs');
 const {decide, parsePolicy, isApp} = require('./decide.js');
@@ -14,7 +9,6 @@ const {targets} = require('./gate.js');
 
 const WORKFLOW_TOKEN = {login: 'github-actions[bot]', id: 41898282};
 const MAX_BYTES = 64 * 1024;
-// Reasons of the gate that do not stop a review: they are what the review is for.
 const EXPECTED = ['approval-missing', 'check-pending', 'check-not-successful', 'changes-requested'];
 
 function parseVerdict(text) {
@@ -35,8 +29,6 @@ function parseVerdict(text) {
   return v;
 }
 
-// What the reviewer App submits: {event: 'APPROVE' | 'REQUEST_CHANGES' | null, why: [...]}.
-// `self` is the account of this job's token; `runHeadSha` the commit the review ran on, as GitHub reports it.
 function judge(verdict, input, decision, policy, self, runHeadSha) {
   const why = [];
   const pr = input.pull_request;
@@ -46,7 +38,6 @@ function judge(verdict, input, decision, policy, self, runHeadSha) {
     why.push('the review is of another commit than the head');
   if (!policy.reviewer_app || !isApp({...self, type: 'Bot'}, policy.reviewer_app))
     why.push('this job is not the reviewer App of the policy');
-  // The tier comes from the gate's own reading of the changed paths, never from the review.
   if (decision.risk.status !== 'ok' || decision.required_review === 'human')
     why.push(`this pull request needs a human approval (risk tier ${decision.risk.tier}): the agent only comments`);
   const stops = decision.reasons.filter((r) => !EXPECTED.includes(r.code)).map((r) => r.code);
@@ -72,7 +63,7 @@ function judge(verdict, input, decision, policy, self, runHeadSha) {
   return {event: verdict.verdict === 'approve' ? 'APPROVE' : 'REQUEST_CHANGES', why: []};
 }
 
-// Model output, quoted in a review: no mentions, links, HTML or formatting.
+// Model output quoted in a review: no mentions, links, HTML or formatting.
 const plain = (text, max) => String(text).replace(/[^\x20-\x7e\n]/g, ' ').replace(/[`<>\[\]()@#*_~|\\!]/g, ' ')
   .replace(/https?:\S+/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim().slice(0, max);
 
@@ -105,7 +96,6 @@ async function main() {
   const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   if (env.GITHUB_EVENT_NAME !== 'workflow_run')
     throw new Error('runs only after the review workflow, on workflow_run');
-  // Which pull request and which commit: from GitHub's record of the review run, not from the verdict.
   const list = await targets(c, 'workflow_run', event);
   if (list.length !== 1)
     return say(`The review run belongs to ${list.length} pull requests: nothing submitted`);

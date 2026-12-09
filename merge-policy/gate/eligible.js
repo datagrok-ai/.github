@@ -1,12 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// May an agent ask GitHub to merge this pull request? What agents call before `gh pr merge --auto`.
-//   GH_TOKEN=... node eligible.js <owner/repo> <number>
-// Exit 0 and {"eligible": true, "head_sha": ...}: enable auto-merge for exactly that commit
-//   (`gh pr merge <number> --auto --squash --match-head-commit <head_sha>`). GitHub merges when the ruleset is met.
-// Exit 1: not eligible, the reasons are printed. Exit 2: could not find out; treat as not eligible.
-// It reads the two statuses the gate posted on the head commit and accepts them only from the policy App named in
-// .github/merge-policy.json of the default branch. It decides nothing itself and grants nothing: the ruleset does.
+// Before `gh pr merge --auto --match-head-commit <head_sha>`: exit 0 when both statuses of the policy App pass on the head.
 
 const {parsePolicy, sameAccount} = require('./decide.js');
 const {client, lastStatus, POLICY_FILE} = require('./github.js');

@@ -1,7 +1,4 @@
-# merge-audit: records merges into the default branch that the policy cares about: every merged pull request opened
-# by a bot, and every merge without a successful `merge-policy` status of the policy App (an override).
-# The record is one comment on the pull request and a line in the audit issue. Details: merge-policy/gate/README.md
-# Call it from the default branch only: `pull_request_target` closed, `schedule`, `workflow_dispatch`.
+# Records bot-opened merges and overrides. Call from the default branch. Runbook: merge-policy/gate/README.md
 name: Merge audit
 on:
   workflow_call:
