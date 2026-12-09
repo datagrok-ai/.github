@@ -5,8 +5,7 @@
 `.github/pull_request_template.md` is the organization's pull request template.
 `.github/workflows/pr-description.yaml` checks a description against it; core, public and private
 call it from their own `pr-description.yaml`. The check is advisory: it never fails, a finding is a
-warning that says so. The workflow's header lists what it accepts, including the answers that count
-as `none`.
+warning that says so.
 
 The "Co-authored-by" line is asked for when an AI agent is ticked under Author. Whether agents are
 named there is a team decision; the check only warns.

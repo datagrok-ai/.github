@@ -1,18 +1,6 @@
-# Advisory check that a pull request description fills in the fields of the organization's
-# template, .github/pull_request_template.md in this repository. It never fails: a finding is a
-# warning annotation plus a line in the run summary. The rules are the script below, so that one ref names
-# all of the check; .github/scripts/pr-description.test.js tests it. Nothing from the pull request is run.
-# A repository turns it on with one job on `pull_request` (opened, edited, reopened, ready_for_review, synchronize):
-#   uses: datagrok-ai/.github/.github/workflows/pr-description.yaml@main
-# What it accepts beyond the template as written: labels as __Name:__, indented or as headings; the git
-# trailer `Co-authored-by: X <mail>`; boxes as `1. [x]` or `-[x]`; a ticked item that goes on to the next
-# line; the template pasted twice (the copy with content counts). Code blocks are not read.
-# None: Issue, Risk note and the reason under Tests take `none` or `n/a` only with a reason after it.
-# "No ticket", "not applicable", "not needed", "nobody", "nothing" and "no" count as none, so they need
-# a reason too; for Co-authored-by, when an agent is ticked, none is never enough.
-# A UI change needs a picture (an image that is not a badge), a GitHub upload (user-attachments,
-# user-images.githubusercontent.com) or a Loom, YouTube or Vimeo link.
-# Edit and push together: the later run waits for the earlier one instead of cancelling it.
+# Advisory check of a PR description against .github/pull_request_template.md; never fails, a finding is a warning.
+# Callers: `uses: datagrok-ai/.github/.github/workflows/pr-description.yaml@main` on `pull_request`.
+# Tests: .github/scripts/pr-description.test.js.
 name: PR description
 on:
   workflow_call:
@@ -28,7 +16,6 @@ concurrency:
 jobs:
   check:
     name: PR description
-    # Agents' pull requests are checked like anyone's; only Dependabot's are not.
     if: ${{ github.event.pull_request && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 2
@@ -36,33 +23,28 @@ jobs:
       - name: Check the description
         shell: bash
         run: |
-          # The body is untrusted text: read from the event file, matched against patterns, never printed.
-          # Prints the names of what is not filled in, on one line.
+          # The body is untrusted: matched, never printed
           if ! node - > "$RUNNER_TEMP/missing" <<'JS'
           const FIELDS = ['Issue', 'Summary', 'Changelog', 'Risk note', 'Co-authored-by'];
           const GROUPS = ['Risk tier', 'Tests', 'Touches', 'Author'];
-          // Boxes per group in the template: once a group has that many, a list after a blank line is not its own.
+          // Boxes per group: past that many, a list after a blank line is not the group's
           const SIZE = { 'Risk tier': 4, Tests: 3, Touches: 6, Author: 3 };
           const MEDIA = [
             /<video\b/i,
-            // GitHub's uploads: user-attachments, the older per-repository form, and its image hosts
             /https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]{4,}/i,
             /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/assets\/\d+\/[0-9a-f-]{4,}/i,
             /https:\/\/(private-)?user-images\.githubusercontent\.com\//i,
             /https?:\/\/(www\.)?(loom\.com|youtube\.com|youtu\.be|vimeo\.com)\//i, // video hosts
           ];
           const IMAGE = /!\[[^\]]*\]\(([^)\s]+)|<img\b[^>]*\bsrc=["']?([^"'\s>]+)/gi;
-          // Answers that say "there is none". Issue, Risk note and Co-authored-by need more than this:
-          // the reason, or a name. "No ticket", "not applicable", "nobody" count as none too.
+          // Answers that mean none; Issue, Risk note, the Tests reason and Co-authored-by need more after them
           const NONE = /^(none|n\/?a|not applicable|not needed|no (ticket|issue|jira)s?|nobody|nothing|no)(?![\p{L}\p{N}])/iu;
           const KNOWN = new Map([...FIELDS, ...GROUPS].map((name) => [name.toLowerCase(), name]));
 
           const hasText = (s) => /[\p{L}\p{N}]/u.test(s);
-          // The value without a leading none-answer: what is left is the reason.
           const beyondNone = (s) => s.replace(/[`*_]/g, '').trim().replace(NONE, '');
 
-          // A label: **Name:** or __Name:__ (indented too), a heading `## Name`, or the git trailer
-          // `Co-authored-by: X <mail>`. Returns the canonical name (null when not one of ours) and the rest.
+          // **Name:**, __Name:__, `## Name` or the trailer `Co-authored-by: X <mail>`
           function labelOf(line) {
             let m = /^\s*(\*\*|__)([^*_:]+?)\s*(:?)\1:?[ \t]*(.*)$/.exec(line);
             if (m) return { name: KNOWN.get(m[2].toLowerCase()) || null, rest: m[4] };
@@ -76,20 +58,34 @@ jobs:
             return null;
           }
 
+          // Drops fenced code blocks, as CommonMark closes them: same character, at least as long
+          function withoutCode(text) {
+            let fence = null;
+            return text.split('\n').filter((line) => {
+              const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+              if (fence) {
+                if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = null;
+                return false;
+              }
+              if (m && !(m[1][0] === '`' && m[2].includes('`'))) { fence = m[1]; return false; }
+              return true;
+            });
+          }
+
           function check(body) {
-            // Only closed comments are dropped: an unclosed `<!--` is text. So are fenced code blocks.
-            const text = String(body || '').replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, '')
-              .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, '');
+            // Only closed comments are dropped: an unclosed `<!--` is text
+            const lines = withoutCode(String(body || '').replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, ''));
+            const text = lines.join('\n');
             const value = {}, ticks = {}, boxes = {};
-            let field = null, group = null, tick = null, blank = false;
-            for (const line of text.split('\n')) {
+            let field = null, group = null, tick = null, blank = false, heading = false;
+            for (const line of lines) {
               const label = labelOf(line);
               if (label && (label.name || label.heading || group)) {
-                // A heading or the next label ends a group. A label that repeats is read again only when
-                // the first copy is empty, as when the template is pasted twice.
+                // A repeated label is read again only when its first copy is empty (the template pasted twice)
                 field = group = tick = null;
                 blank = false;
                 const name = label.name;
+                heading = !!label.heading;
                 if (FIELDS.includes(name) && !hasText(value[name] || '')) value[field = name] = label.rest;
                 if (GROUPS.includes(name) && !(ticks[name] || []).length) { ticks[group = name] = []; boxes[name] = 0; }
                 continue;
@@ -104,7 +100,8 @@ jobs:
                 }
                 blank = false;
               } else if (!line.trim()) {
-                field = tick = null; // a value may go on to the next lines, up to a blank one
+                if (!(heading && field && !hasText(value[field]))) field = null; // `## Name`, a blank line, then the value
+                tick = null;
                 blank = true;
               } else {
                 if (field) value[field] += ' ' + line;
@@ -132,7 +129,6 @@ jobs:
               missing.push('Tests (the reason for none)');
             if (ticked('Touches', /^UI/) && !media) missing.push('UI screenshot or video');
             if (count('Author') !== 1) missing.push('Author (tick one)');
-            // Provenance: whenever an agent took part, the description names it.
             if (ticked('Author', /AI agent/i) && !reasoned('Co-authored-by')) missing.push('Co-authored-by');
             return missing;
           }
