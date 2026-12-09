@@ -3,9 +3,10 @@
 # On a push it checks that RISK.yaml classifies every path of the repository, and fails if not.
 # Nothing of the pull request is checked out or run: its file list and description are read through the
 # API, RISK.yaml comes from the base branch and the resolver from this repository (risk/, see its README).
-# A repository turns it on with one job, on `pull_request_target` and on a push to its default branch:
+# A repository turns it on with one job, on `pull_request` and on a push to its default branch:
 #   uses: datagrok-ai/.github/.github/workflows/risk-tier.yaml@main
 #   permissions: {contents: read, pull-requests: write}
+# The job is the same on `pull_request_target`; risk/README.md says when to switch.
 name: Risk tier
 on:
   workflow_call:
@@ -24,7 +25,7 @@ on:
       decision:
         description: The decision as JSON, without the list of paths (the `risk-tier` artifact has it all)
         value: ${{ jobs.risk.outputs.decision }}
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
     branches: [main]
@@ -57,7 +58,7 @@ jobs:
         id: report
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node risk/pr.js
+        run: node --version && node risk/pr.js
       - name: Keep the decision
         if: ${{ github.event.pull_request && hashFiles('risk-tier.json') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

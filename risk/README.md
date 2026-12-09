@@ -136,7 +136,7 @@ A change that adds, removes or renames a field raises `schema`.
 ```yaml
 name: Risk tier
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
     branches: [master]
@@ -160,20 +160,26 @@ no decision means tier 3.
 On a push it runs the coverage check on the whole repository and fails when a path has no tier or no
 owner.
 
-### Why `pull_request_target`
+### What a pull request can change
 
-The report must not be something the pull request can change. With `pull_request_target`, GitHub
-takes the workflow from the base branch, so a pull request cannot edit the caller. The job reads
-`RISK.yaml` at the head of the base branch and the resolver from this repository. A pull request that
-lowers a tier in `RISK.yaml` is still judged by the file it wants to replace, and the comment says
-whether its version is valid.
+The job never checks out or runs anything of the pull request. It reads the file list and the
+description through the API, as data. It reads `RISK.yaml` at the head of the base branch and the
+resolver from this repository. A pull request that lowers a tier in `RISK.yaml` is still judged by
+the file it wants to replace, and the comment says whether its version is valid. Keep it so: no
+checkout of the head, no step that runs a script, an install or a build from it.
 
-The event gives the job a token that can write comments, also for forks. This is safe only because
-the job never checks out or runs anything of the pull request. It reads the file list and the
-description through the API, as data. Keep it so: no checkout of the head, no step that runs a
-script, an install or a build from it.
+A pull request from a fork, and one from Dependabot, gets a read-only token: the comment is skipped,
+the summary and the artifact stay.
 
-Dependabot gets a read-only token: the comment is skipped, the summary and the artifact stay.
+One thing is left open. On `pull_request`, GitHub takes the calling workflow from the pull request
+itself, so a pull request that edits `.github/workflows/risk-tier.yaml` of its repository can change
+or remove the report. Such a pull request needs write access, and an honest run reports it as tier 3.
+Before any automation merges by this report, close the gap in one of two ways:
+
+- switch the callers to `pull_request_target`. GitHub then takes the workflow from the default
+  branch. The job needs no change: it already runs nothing of the pull request, which is the
+  condition for that event to be safe with a token that can write. Forks then get the comment too;
+- or make this workflow a required workflow in an organization ruleset.
 
 A caller that pins this workflow to a commit passes the same commit as the `ref` input, so the
 resolver comes from that commit too.

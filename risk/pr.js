@@ -157,7 +157,7 @@ async function pullRequest(event, tiers) {
     else
       await gh(`issues/${number}/comments`, {method: 'POST', body: {body}});
   } catch (e) {
-    // A read-only token (fork or Dependabot pull request): the summary and the artifact still carry the report.
+    // A read-only token (pull request from a fork or from Dependabot): the summary and the artifact still carry the report.
     console.log(`::notice title=Risk tier::Comment not written (${e.message}); the report is in the job summary`);
   }
 }
