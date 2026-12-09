@@ -94,7 +94,13 @@ function main(argv) {
         throw e;
     }
   }
-  const problems = check(riskText, tiers, manifests, JSON.parse(fs.readFileSync(args.authors, 'utf8')));
+  let problems;
+  try {
+    problems = check(riskText, tiers, manifests, JSON.parse(fs.readFileSync(args.authors, 'utf8')));
+  } catch (e) {
+    console.error(e.message);
+    return 1;
+  }
   for (const p of problems)
     console.log(p);
   console.error(`${problems.length} problems in ${manifests.length} manifests`);
