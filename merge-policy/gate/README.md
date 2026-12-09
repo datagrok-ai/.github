@@ -103,10 +103,24 @@ the pull request, so they are never callers.
 |---|---|
 | private (`core`, `private`) | `pull_request_target` for the pull request itself; `workflow_run` of a do-nothing ping for reviews and of the CI workflows for checks |
 | `public` | `workflow_run` only: of a ping on `pull_request` and `pull_request_review`, and of the CI workflows (`pull_request_target` is off there by default) |
+| all | `push` to the default branch touching `RISK.yaml` or `.github/merge-policy.json`: every open pull request is decided again (`risk_sha` moves) |
 | all | `workflow_dispatch` with a number |
 
 Callers: [examples/](examples). The ping workflow decides nothing; a pull request that deletes it only loses
-re-evaluation on its own reviews.
+re-evaluation on its own reviews (a stale pass after a dismissal is then possible; the audit catches the merge).
+
+The event's head commit is only compared: the gate reads the pull request again, and if the head moved it posts
+nothing. A re-run of an old run therefore posts nothing on the new head and nothing on the old one.
+
+### Merge queue (public): designed, not built, not run
+
+With the native queue a required status must also be reported on the `gh-readonly-queue/...` commit, or every
+group waits forever. Design: a ping on `merge_group` → `workflow_run` from the default branch → the gate lists
+the queue entries of the group (GraphQL `mergeQueue.entries`, head commit of each), decides each pull request as
+above against its own head, and posts `merge-policy` = success on the group commit only if every pull request in
+the group passes and none moved; otherwise failure, which drops the group. Not exercised: the sandboxes are
+private and on Team the native queue needs a public repository. Until it exists, do not require `merge-policy`
+on a repository with the native queue.
 
 ## Second-agent review
 
@@ -163,6 +177,69 @@ The record holds the statuses as they were, who merged, the commits and that sec
 reviews and checks. Comments stay with the pull request; run artifacts are kept 90 days. A refusal is the
 `merge-policy/agent-merge` status itself: it stays on the commit. In report mode nothing is an override, so the
 records go to the run only.
+
+The same run copies to `audit_issue` what GitHub forgets: direct pushes to the default branch, rule bypasses
+(rule suites, kept one month by GitHub) and every change of a ruleset (its history: disabling a ruleset leaves
+no rule suite, so this is the only record of that override). Lines are keyed (`<!-- key -->`), so a re-run adds
+nothing twice. Reading rule suites and ruleset history needs `administration: read`; the workflow token gets
+403, which the run records as a line.
+
+## Activation
+
+In this order; each step is a separate change reviewed on its own. **User** marks org-admin actions.
+
+1. **User**: create App `datagrok-merge-policy`: repository permissions commit statuses write, pull requests
+   read, contents read, checks read, administration read, issues write (audit comments and issue); no events.
+   Install on the target repositories only.
+2. **User**: create App `datagrok-reviewer`: pull requests write, contents read. Never the same App as an agent
+   author.
+3. **User**: give `datagrokci` commit statuses read (for `eligible.js`).
+4. **User**, per repository: environment `merge-policy` limited to the default branch, holding
+   `MERGE_POLICY_APP_KEY` and `AGENT_REVIEW_APP_KEY`; variables `MERGE_POLICY_APP_ID`, `AGENT_REVIEW_APP_ID`.
+5. **User**: move `DATAGROKCI_APP_KEY` out of the org secrets readable by `public` and `help` workflows into such
+   an environment. Until then any same-repository branch can mint that App's token, so "the author is the agent
+   App" proves nothing.
+6. **User**: turn off "Allow GitHub Actions to create and approve pull requests" (on in core and private today).
+7. Commit `.github/merge-policy.json` with the real ids (`gh api users/<slug>[bot] --jq .id`) and the callers in
+   `report` mode; read the reports for a few weeks.
+8. **User**: ruleset on the default branch: pull request, dismiss stale approvals, approval of the last push,
+   required status `merge-policy` with `integration_id` = the merge-policy App's id. No bypass for `datagrokci`
+   or any agent App (it has none today). Only then switch the caller to `enforce`.
+9. **User**: set `MERGE_POLICY_AGENT_MERGE=on` when agents may merge; unset is the kill switch.
+
+Not required by GitHub and so a policy only: "the author does not merge their own pull request".
+
+## Bypasses
+
+What an agent with the author App's rights (contents write, pull requests write) could try:
+
+| Attempt | What stops it | Shown |
+|---|---|---|
+| Edit the gate or its caller in the pull request | the default branch's workflow runs; `.github/**` is tier 3 | sandbox #14 |
+| Post a fake `merge-policy` status | ruleset pins the status to the policy App; `eligible.js` and the audit accept it only from `status_app` | stand-in only (#14): needs the App |
+| Approve its own pull request | GitHub refuses; the gate ignores the author, commit authors and committers | sandbox #5, #6 |
+| Approve with the workflow token | not the reviewer App; the setting must be off (step 6) | unit test; setting reasoned |
+| Approve through another installed App with PR write (`claude`, `chatgpt-codex-connector`, `atlassian`, ...) | only `reviewer_app` counts, by id and login | unit test |
+| Push after the approval | status keyed to the head commit; dismiss stale; approval of the last push | sandbox #1 |
+| Lower its tier in `RISK.yaml` | read from the base; `RISK.yaml` is tier 3 | sandbox #8 |
+| Retarget to a branch with a laxer `RISK.yaml` | base must be the default branch | sandbox #3 |
+| Path with a line separator to slip past a rule | gate and resolver refuse: tier 3, blocked | sandbox #15 |
+| Re-run an old gate run | re-reads the head, posts nothing if it moved | sandbox #1 |
+| Merge with admin rights | `datagrokci` is no bypass actor; an admin merge is an audited override | sandbox #4, #13, #16 |
+| Disable the ruleset | ruleset history copied to the audit issue | needs the App (403 with the workflow token) |
+| Mint the agent App's token from a public workflow | step 5 | reasoned |
+| Stacked pull request, base another PR branch | base must be the default branch | unit test |
+| Draft, fork | blocked / never eligible | unit test |
+
+## Limits
+
+- An approval counts only on the head commit. A queue that updates the branch (`update-branch`) voids human
+  approvals; carrying one over when the changed files are identical is designed, not built.
+- If reading the repository or the pull request fails, the gate posts nothing; an older status on that commit
+  stays.
+- Not exercised: distinct author, reviewer and policy Apps (the sandbox uses the workflow token for all three),
+  a human approving a human's pull request (one human), an agent's tier 1 pull request, forks and drafts
+  (unit tests only), the merge queue.
 
 ## Tests
 
