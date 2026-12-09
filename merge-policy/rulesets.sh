@@ -13,7 +13,7 @@ desired() {
   json=$(jq -e 'del(._meta)' "$file") || die "$file is not JSON"
   v=$(jq -r '._meta.blocked_on // empty' "$file")
   [ -z "$v" ] || echo "::warning::$file is blocked on: $v" >&2
-  for p in MERGE_POLICY_APP_ID JENKINS_APP_ID BYPASS_TEAM_ID MERGE_QUEUE_APP_ID; do
+  for p in MERGE_POLICY_APP_ID JENKINS_APP_ID BYPASS_TEAM_ID; do
     grep -q "\"$p\"" <<<"$json" || continue
     v=${!p:-}
     [[ $v =~ ^[0-9]+$ ]] || die "$file needs $p: a numeric id (README, \"Before stage 2\")"
@@ -27,13 +27,11 @@ desired() {
 }
 
 preconditions() {
-  local repo=$1 json=$2 out names
+  local repo=$1 json=$2 names
   if jq -e --argjson d "$DATAGROKCI_APP" 'any(.bypass_actors[]?; .actor_id == $d)' <<<"$json" >/dev/null; then
     # The DatagrokCI key may live only in an environment (README, checklist step 2).
-    if out=$("$GH" api orgs/datagrok-ai/actions/secrets/DATAGROKCI_APP_KEY 2>&1); then
-      die "DATAGROKCI_APP_KEY is an org secret"
-    fi
-    [[ $out == *"Not Found"* ]] || die "cannot read the org secret DATAGROKCI_APP_KEY: $out"
+    names=$("$GH" api --paginate orgs/datagrok-ai/actions/secrets --jq '.secrets[].name') || die "cannot read the org secrets"
+    ! grep -qx DATAGROKCI_APP_KEY <<<"$names" || die "DATAGROKCI_APP_KEY is an org secret"
     names=$("$GH" api --paginate "repos/$repo/actions/secrets" --jq '.secrets[].name') || die "cannot read the secrets of $repo"
     ! grep -qx DATAGROKCI_APP_KEY <<<"$names" || die "DATAGROKCI_APP_KEY is a repository secret of $repo"
   fi

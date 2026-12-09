@@ -11,7 +11,7 @@ ok() { if [ "$1" = "$2" ]; then echo "ok: $3"; else echo "FAIL: $3: got [$1], wa
 refused() { local out; if ! out=$( (desired "$@") 2>&1 >/dev/null); then echo "$out"; fi; }
 core() { refused datagrok-ai/core rulesets/core/stage2.json; }
 
-unset MERGE_POLICY_APP_ID JENKINS_APP_ID BYPASS_TEAM_ID MERGE_QUEUE_APP_ID
+unset MERGE_POLICY_APP_ID JENKINS_APP_ID BYPASS_TEAM_ID
 ok "$(refused datagrok-ai/public rulesets/core/stage2.json | grep -c 'is for datagrok-ai/core')" 1 "a file applies only to its repository"
 ok "$(core | grep -c MERGE_POLICY_APP_ID)" 1 "an unset placeholder refuses"
 export MERGE_POLICY_APP_ID=11 BYPASS_TEAM_ID=22 JENKINS_APP_ID=x33
@@ -27,15 +27,15 @@ JENKINS_APP_ID=33; ok "$(core)" "" "valid ids pass"
 # preconditions: the DatagrokCI key, with a stubbed gh.
 pre() { (preconditions datagrok-ai/public '{"bypass_actors":[{"actor_id":4595447}],"rules":[]}') 2>&1; }
 GH=stub
-stub() { case "$*" in *orgs/*) echo '{"name":"DATAGROKCI_APP_KEY"}' ;; *) echo '' ;; esac; }
+stub() { case "$*" in *orgs/*) echo DATAGROKCI_APP_KEY ;; *) echo '' ;; esac; }
 ok "$(pre | grep -c 'is an org secret')" 1 "an org secret refuses, whatever its visibility"
-stub() { case "$*" in *orgs/*) echo 'HTTP 403'; return 1 ;; *) echo '' ;; esac; }
-ok "$(pre | grep -c 'cannot read the org secret')" 1 "a failed org read refuses"
-stub() { case "$*" in *orgs/*) echo 'Not Found (HTTP 404)'; return 1 ;; *) echo 'HTTP 500'; return 1 ;; esac; }
+stub() { case "$*" in *orgs/*) echo 'Not Found (HTTP 404)'; return 1 ;; *) echo '' ;; esac; }
+ok "$(pre | grep -c 'cannot read the org secrets')" 1 "a failed org read refuses, a 404 included"
+stub() { case "$*" in *orgs/*) echo OTHER ;; *) echo 'HTTP 500'; return 1 ;; esac; }
 ok "$(pre | grep -c 'cannot read the secrets')" 1 "a failed repository read refuses"
-stub() { case "$*" in *orgs/*) echo 'Not Found (HTTP 404)'; return 1 ;; *) echo DATAGROKCI_APP_KEY ;; esac; }
+stub() { case "$*" in *orgs/*) echo OTHER ;; *) echo DATAGROKCI_APP_KEY ;; esac; }
 ok "$(pre | grep -c 'repository secret')" 1 "a repository secret refuses"
-stub() { case "$*" in *orgs/*) echo 'Not Found (HTTP 404)'; return 1 ;; *) echo OTHER ;; esac; }
+stub() { case "$*" in *orgs/*) echo OTHER ;; *) echo OTHER ;; esac; }
 ok "$(pre)" "" "no key anywhere passes"
 
 # live: a failed read must not look like "no ruleset" (apply would POST a duplicate).

@@ -34,7 +34,6 @@ too where "Allow GitHub Actions to create and approve pull requests" is on (`cor
 | 1 | nothing; the gate reports, `baseline.sh` | the team sees what stage 2 would block |
 | 2 | `rulesets/<repo>/stage2.json`: pull requests only, squash, 1 approval, stale approvals dismissed, last push approved by someone else, required `merge-policy` | nobody merges without a second person |
 | 3 | `stage3.json`: stage 2 + CI checks; `public` also the native queue | blocked: see "Required checks" |
-| opt. | `core/strict.json`, `private/strict.json`: only a merging App updates master | the author cannot click merge |
 
 `baseline.sh`, last 100 merged pull requests, 2026-12-09:
 
@@ -123,13 +122,11 @@ A member of `merge-override` comments `override: <reason>`, then merges with "by
 ## Objective 7
 
 - **Native** (stages 2, 3): a second person approves; the author may still click merge.
-- **Strict** (`strict.json`, optional): a separate ruleset with "Restrict updates", bypassed only by a merging
-  App (`MERGE_QUEUE_APP_ID`), Jenkins on `core`, and `merge-override`. No such App exists: the self-built
-  queue was dropped. Sandbox: a person's `gh pr merge` and `--admin` were both refused.
+- Strict (only an App may merge) is not offered: there is no merging App, and the sandbox showed 'Restrict updates' refuses both `gh pr merge` and `--admin`.
 
 ## Sandboxes
 
-`datagrok-ai/sdlc-sandbox-private` (stage 3 for a private repository, strict reading, `rulesets.sh` apply,
+`datagrok-ai/sdlc-sandbox-private` (stage 3 for a private repository, a 'Restrict updates' ruleset, `rulesets.sh` apply,
 stale-token refusal and restore on ruleset 29092687) and `datagrok-ai/sdlc-sandbox-public` (native queue,
 `pull_request_target` probe: `startup_failure` without an Actions policy, run 48287926444; runs with it,
 48288066779).
