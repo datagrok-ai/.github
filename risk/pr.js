@@ -39,7 +39,11 @@ async function main() {
     baseIsDefault: pr.base.ref === pr.base.repo.default_branch,
     complete: files.length === pr.changed_files && headTree !== null && baseTree !== null,
   });
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, `tier=${d.tier}\nagent_merge_allowed=${d.agent_merge_allowed}\nhead_sha=${pr.head.sha}\ndecision=${JSON.stringify(d)}\n`);
+  // Tier 3 needs text on the template's `**Risk note:**` line, comments aside.
+  const note = /^\*\*Risk note:\*\*(.*)$/mi.exec(String(pr.body || '').replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, ''));
+  const noteMissing = d.tier === 3 && !/\w/.test(note ? note[1] : '');
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, `tier=${d.tier}\nagent_merge_allowed=${d.agent_merge_allowed}\nhead_sha=${pr.head.sha}\ndecision=${JSON.stringify(d)}\n` +
+    `risk_note_missing=${noteMissing}\n`);
   // Reasons are fixed words; an error message is cut to one plain line.
   const reasons = d.reasons.map((r) => '`' + r.replace(/[^\w .:"/-]/g, '?').slice(0, 120) + '`').join(', ') || 'none';
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Risk tier ${d.tier}\n\nFor ${pr.head.sha.slice(0, 7)}, ${files.length} files, ` +
