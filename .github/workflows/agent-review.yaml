@@ -1,7 +1,8 @@
 # A second Claude review of a tier 0-1 pull request after the Claude workflow; the reviewer App approves when it finds nothing.
-# Runs on workflow_run from the default branch, trusts nothing the triggering run made and never checks out the pull request.
+# Runs on workflow_run from the default branch, trusts nothing the triggering run made and never runs the pull request's code.
+# A pull request changing only core_generated files is approved without Claude when core regenerates the same bytes.
 # Setup: App datagrok-reviewer (Pull requests: write; Contents: write, as GitHub counts only approvals with write access; the token
-# minted here has pull requests only); environment agent-review, default branch only,
+# minted here has pull requests only, or core read only to regenerate); environment agent-review, default branch only,
 # with secret AGENT_REVIEW_APP_KEY and variable AGENT_REVIEW_APP_ID; .github/** stays tier 2-3 in RISK.yaml.
 # Caller, .github/workflows/agent-review.yaml of a repository; MAIN_SHA, a commit of this repository's main, moves by PR:
 #   name: Agent review
@@ -10,7 +11,7 @@
 #   jobs:
 #     review:
 #       uses: datagrok-ai/.github/.github/workflows/agent-review.yaml@MAIN_SHA
-#       with: {ref: MAIN_SHA, allowed_bots: 'datagrokci[bot]'}
+#       with: {ref: MAIN_SHA, allowed_bots: 'datagrokci[bot]'} # public adds core_generated, see below
 #       secrets: inherit # explicit secrets leave the environment's App key empty here, even declared
 #       permissions: {contents: read, pull-requests: read}
 name: Agent review
@@ -29,6 +30,10 @@ on:
         description: The highest risk tier the reviewer may approve, into the default branch with no resolver reasons
         type: number
         default: 1
+      core_generated:
+        description: Paths of the Node bundle and grok_api.g.ts that datagrok-ai/core generates, separated by commas
+        type: string
+        default: ''
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: {required: true}
 
@@ -52,6 +57,7 @@ jobs:
       SHA: ${{ github.event.workflow_run.head_sha }}
       PR: ${{ github.event.workflow_run.pull_requests[0].number }}
       REVIEWER: datagrok-reviewer[bot] # the App of the setup above
+      BUNDLE: js-api/src/datagrok/build/web/grok_shared.dart.js # written by core's grok_shared/tool/node_bundle.dart
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: datagrok-ai/.github, ref: '${{ inputs.ref }}', persist-credentials: false, sparse-checkout: risk}
@@ -61,6 +67,7 @@ jobs:
         env:
           BOTS: ${{ inputs.allowed_bots }}
           MAX_TIER: ${{ inputs.max_tier }}
+          GENERATED: ${{ inputs.core_generated }}
         run: |
           set -euo pipefail
           stop() { echo "::notice title=Agent review::#$PR: $1, not reviewed"; exit 0; }
@@ -73,11 +80,18 @@ jobs:
           # Another pull request of the same commit, into another base, could have started this run.
           [[ $(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.state == "open") | .number] | tostring') == "[$PR]" ]] || stop "not the only open pull request of $SHA"
           [[ -z $(gh api --paginate "repos/$REPO/pulls/$PR/reviews" --jq ".[] | select(.state == \"APPROVED\" and .commit_id == \"$SHA\" and .user.login == \"$REVIEWER\") | .id") ]] || stop "already approved at ${SHA:0:7}"
-          # The first review's inline findings on this commit (the Claude workflow comments as github-actions[bot])
-          [[ -z $(gh api --paginate "repos/$REPO/pulls/$PR/comments" --jq ".[] | select(.commit_id == \"$SHA\" and .user.login == \"github-actions[bot]\") | .id") ]] || stop "the first review has findings"
           base=$(jq -r .base.sha "$T/pr.json")
           # Files and diff of the commit itself, not of whatever the head is by then.
           gh api "repos/$REPO/compare/$base...$SHA" --jq .files > "$T/files.json"
+          # Only core_generated files, changed in place, and the description names one core commit: regenerated below.
+          if jq -e --arg g "$GENERATED" --argjson n "$(jq .changed_files "$T/pr.json")" 'length == $n and length > 0
+              and all(.[]; .status == "modified" and (.filename | IN($g | split(",")[] | select(. != ""))))' "$T/files.json" >/dev/null; then
+            core=$(jq -r '[.body // "" | scan("datagrok-ai/core@([0-9a-f]{40})")[]] | unique | if length == 1 then .[0] else "" end' "$T/pr.json")
+            [[ -z $core ]] || echo "core=$core" >> "$GITHUB_OUTPUT"
+            echo "base=$base" >> "$GITHUB_OUTPUT"; echo "files=$(jq -r 'map(.filename) | join(" ")' "$T/files.json")" >> "$GITHUB_OUTPUT"
+          fi
+          # The first review's inline findings on this commit (the Claude workflow comments as github-actions[bot])
+          [[ -z $(gh api --paginate "repos/$REPO/pulls/$PR/comments" --jq ".[] | select(.commit_id == \"$SHA\" and .user.login == \"github-actions[bot]\") | .id") ]] || stop "the first review has findings"
           gh api "repos/$REPO/git/trees/$SHA?recursive=1" > "$T/head.json"
           gh api "repos/$REPO/git/trees/$base?recursive=1" > "$T/base.json"
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$REPO/contents/RISK.yaml?ref=$base" > "$T/RISK.yaml" || : > "$T/RISK.yaml"
@@ -91,8 +105,60 @@ jobs:
           gh api -H 'Accept: application/vnd.github.diff' "repos/$REPO/compare/$base...$SHA" > pr.diff || stop "GitHub gave no diff"
           [[ $(wc -l < pr.diff) -le 3000 ]] || stop "a diff of $(wc -l < pr.diff) lines is too large, needs a person"
           echo "tier=$(jq .tier <<<"$d")" >> "$GITHUB_OUTPUT"
+      - id: core-token
+        if: steps.check.outputs.core != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with: {app-id: '${{ vars.AGENT_REVIEW_APP_ID }}', private-key: '${{ secrets.AGENT_REVIEW_APP_KEY }}', owner: datagrok-ai, repositories: core, permission-contents: read}
+      - id: provenance
+        if: steps.check.outputs.core != ''
+        env:
+          CORE: ${{ steps.check.outputs.core }}
+          BASE: ${{ steps.check.outputs.base }}
+          CORE_TOKEN: ${{ steps.core-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          # The base's bundle names the core commit it came from: an older one would undo core changes.
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$REPO/contents/$BUNDLE?ref=$BASE" > "$RUNNER_TEMP/base.js" || :
+          low=$(sed -nE 's#^ +t1\.commit = "([0-9a-f]{40})";$#\1#p' "$RUNNER_TEMP/base.js" | sed -n 1p)
+          for range in "${low:-none}...$CORE" "$CORE...master"; do
+            s=$(GH_TOKEN=$CORE_TOKEN gh api "repos/datagrok-ai/core/compare/$range?per_page=1" --jq .status) || s=none
+            [[ $s == ahead || $s == identical ]] || { echo "::notice title=Agent review::#$PR: core $range is $s, not regenerated"; exit 0; }
+          done
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+      - if: steps.provenance.outputs.ok == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: datagrok-ai/core, ref: '${{ steps.check.outputs.core }}', token: '${{ steps.core-token.outputs.token }}', path: core, persist-credentials: false}
+      - id: setup
+        if: steps.provenance.outputs.ok == 'true'
+        continue-on-error: true
+        uses: ./core/.github/actions/dart-setup
+        with: {siblings: 'false'}
+      # After dart-setup, whose build.dart would read the pull request's js-api version
+      - if: steps.setup.outcome == 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: '${{ env.SHA }}', path: public, persist-credentials: false}
+      - id: generated
+        if: steps.setup.outcome == 'success'
+        continue-on-error: true
+        env:
+          CORE: ${{ steps.check.outputs.core }}
+          FILES: ${{ steps.check.outputs.files }}
+        run: |
+          set -euo pipefail
+          # Build info as the pull request's bundle has it, only if it cannot leave its Dart string
+          v() { sed -nE "/ComponentBuildInfo\(\);\$/,/return t1;/s#^ +t1\.$1 = \"([-A-Za-z0-9._:/+]{1,100})\";\$#\1#p" "public/$BUNDLE" | sed -n 1p; }
+          branch=$(v branch); date=$(v date); version=$(v version)
+          [[ -n $branch && -n $date && -n $version ]]
+          sed -i -E "s|(String BRANCH = ')[^']*|\1$branch|; s|(String COMMIT = ')[^']*|\1$CORE|; s|(String DATE = ')[^']*|\1$date|; s|(String VERSION = ')[^']*|\1$version|" \
+            core/shared/grok_shared/lib/grok_shared.build_info.g.dart
+          # A generator that fails or skips a file leaves it missing, never as the pull request has it.
+          (cd public && rm -- $FILES)
+          (cd core/shared/grok_shared && dart tool/node_bundle.dart)
+          node core/tools/grok-core/bin/grok-core.js build xamgle
+          diff=$(git -C public status --porcelain -- $FILES)
+          if [[ -z $diff ]]; then echo "identical=true" >> "$GITHUB_OUTPUT"; else echo "::notice title=Agent review::#$PR: regenerated differently: $diff"; fi
       - id: claude
-        if: steps.check.outputs.tier != ''
+        if: steps.check.outputs.tier != '' && steps.generated.outputs.identical != 'true'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -109,23 +175,32 @@ jobs:
             --allowedTools Read
             --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","findings"],"properties":{"verdict":{"enum":["approve","request_changes"]},"findings":{"type":"array","items":{"type":"string"}}}}'
       - id: app
-        if: steps.claude.outputs.structured_output != '' && fromJSON(steps.claude.outputs.structured_output).verdict == 'approve'
+        if: >-
+          steps.generated.outputs.identical == 'true'
+          || (steps.claude.outputs.structured_output != '' && fromJSON(steps.claude.outputs.structured_output).verdict == 'approve')
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with: {app-id: '${{ vars.AGENT_REVIEW_APP_ID }}', private-key: '${{ secrets.AGENT_REVIEW_APP_KEY }}', permission-pull-requests: write}
-      - if: steps.claude.outputs.structured_output != ''
+      - if: steps.claude.outputs.structured_output != '' || steps.generated.outputs.identical == 'true'
         env:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           OUT: ${{ steps.claude.outputs.structured_output }}
           TIER: ${{ steps.check.outputs.tier }}
+          CORE: ${{ steps.check.outputs.core }}
+          IDENTICAL: ${{ steps.generated.outputs.identical }}
         run: |
           set -euo pipefail
           stop() { echo "::notice title=Agent review::#$PR: $1, not approved"; exit 0; }
-          jq . <<<"$OUT"
-          jq -e '.verdict == "approve" and .findings == []' <<<"$OUT" >/dev/null || stop "the review has findings"
+          if [[ $IDENTICAL == true ]]; then
+            body="Agent review of ${SHA:0:7}: the same bytes as regenerated from datagrok-ai/core@$CORE."
+          else
+            jq . <<<"$OUT"
+            jq -e '.verdict == "approve" and .findings == []' <<<"$OUT" >/dev/null || stop "the review has findings"
+            body="Agent review of ${SHA:0:7}: no findings. Risk tier $TIER."
+          fi
           [[ $(gh api "repos/$REPO/pulls/$PR" --jq .head.sha) == "$SHA" ]] || stop "the head moved during the review"
           # Bound to the reviewed commit: a later push leaves this approval stale.
           id=$(GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$REPO/pulls/$PR/reviews" -f commit_id="$SHA" -f event=APPROVE \
-            -f body="Agent review of ${SHA:0:7}: no findings. Risk tier $TIER." --jq .id)
+            -f body="$body" --jq .id)
           # If the head moved since the check and the approval still went through, dismiss it.
           if [[ $(gh api "repos/$REPO/pulls/$PR" --jq .head.sha) != "$SHA" ]]; then
             [[ $(gh api "repos/$REPO/pulls/$PR/reviews/$id" --jq .state) != APPROVED ]] ||
