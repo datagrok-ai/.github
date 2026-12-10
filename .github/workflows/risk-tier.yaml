@@ -22,6 +22,8 @@ on:
         value: ${{ jobs.risk.outputs.decision }}
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  pull_request_review:
+    types: [submitted, dismissed]
 
 permissions: {}
 
@@ -70,8 +72,8 @@ jobs:
           URL: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
         run: |
           case $TIER in
-            0) what='docs, tests, help'; extra='';;
-            1) what='plugins, non-core packages'; extra='';;
+            0) what='docs, tests, help'; extra=' Merges after an approval of the latest commit: the agent reviewer gives it when Claude finds nothing, or a person does.';;
+            1) what='plugins, non-core packages'; extra=' Merges after an approval of the latest commit: the agent reviewer gives it when Claude finds nothing, or a person does.';;
             2) what='JS API, grid, viewers, core'; extra=' A look from a person who knows this code is worth asking for.';;
             *) what='security, auth, migrations, infra'; extra=' Needs a **Risk note:** in the description; a look from a person who knows this code is worth asking for.';;
           esac
@@ -81,6 +83,16 @@ jobs:
           if [[ -z ${id:-} ]]; then gh api "$URL" -f body="$body" --silent
           elif [[ $(base64 -d <<< "$old") != "$body" ]]; then
             gh api -X PATCH "${URL%/issues/*}/issues/comments/$id" -f body="$body" --silent || gh api "$URL" -f body="$body" --silent; fi
+      # Tier 0-1 need an approval of the head commit (the agent reviewer's or a person's); tier 2-3 need none
+      - name: Approval
+        if: steps.report.outputs.tier == '0' || steps.report.outputs.tier == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews
+        run: |
+          gh api --paginate "$URL" --jq ".[] | select(.state == \"APPROVED\" and .commit_id == \"$SHA\") | .id" | grep -q . ||
+            { echo "::error title=Risk tier::Tier 0-1 merges after an approval of ${SHA:0:7}: the agent reviewer approves when Claude finds nothing, or a person does"; exit 1; }
       - name: Risk note
         if: steps.report.outputs.risk_note_missing == 'true'
         run: |
