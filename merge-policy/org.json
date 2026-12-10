@@ -20,13 +20,7 @@
       "protected": false
     }
   },
-  "bypass_actors": [
-    {
-      "actor_id": null,
-      "actor_type": "DeployKey",
-      "bypass_mode": "always"
-    }
-  ],
+  "bypass_actors": [],
   "rules": [
     {
       "type": "pull_request",
