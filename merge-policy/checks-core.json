@@ -28,6 +28,14 @@
           {
             "context": "Dart analysis, generated code, unit tests (affected)",
             "integration_id": 15368
+          },
+          {
+            "context": "claude / review",
+            "integration_id": 15368
+          },
+          {
+            "context": "risk / Risk tier",
+            "integration_id": 15368
           }
         ]
       }

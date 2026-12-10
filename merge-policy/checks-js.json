@@ -29,6 +29,14 @@
           {
             "context": "Build, type-check, lint (affected)",
             "integration_id": 15368
+          },
+          {
+            "context": "claude / review",
+            "integration_id": 15368
+          },
+          {
+            "context": "risk / Risk tier",
+            "integration_id": 15368
           }
         ]
       }
