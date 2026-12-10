@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write # the tier label
     outputs:
       tier: ${{ steps.report.outputs.tier || '3' }}
       agent_merge_allowed: ${{ steps.report.outputs.agent_merge_allowed || 'false' }}
@@ -59,6 +59,17 @@ jobs:
           if [[ -f risk/pr.js ]]; then node --version && node risk/pr.js; exit; fi
           echo "::warning title=Risk tier::No resolver at $RESOLVER_REF of datagrok-ai/.github: not computed, treated as tier 3"
           echo "### Risk tier not computed: treated as tier 3 (no resolver at \`$RESOLVER_REF\`)" >> "$GITHUB_STEP_SUMMARY"
+      # The tier as a label, so the pull request shows what its merge needs; a fork's read-only token cannot set it
+      - name: Label
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABEL: tier ${{ steps.report.outputs.tier || '3' }}
+          URL: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels
+        run: |
+          gh api "$URL" --jq '.[].name | select(test("^tier [0-3]$"))' | grep -vxF "$LABEL" | while read -r l; do gh api -X DELETE "$URL/${l/ /%20}" --silent; done
+          gh api "$URL" -f "labels[]=$LABEL" --silent
       - name: Risk note
         if: steps.report.outputs.risk_note_missing == 'true'
         run: |
