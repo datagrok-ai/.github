@@ -1,5 +1,5 @@
 {
-  "name": "default branch: required checks",
+  "name": "default branch: build checks (core)",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
@@ -11,21 +11,13 @@
     },
     "repository_name": {
       "include": [
-        "core",
-        "public",
-        "private"
+        "core"
       ],
       "exclude": [],
       "protected": false
     }
   },
-  "bypass_actors": [
-    {
-      "actor_id": null,
-      "actor_type": "DeployKey",
-      "bypass_mode": "always"
-    }
-  ],
+  "bypass_actors": [],
   "rules": [
     {
       "type": "required_status_checks",
@@ -34,7 +26,7 @@
         "do_not_enforce_on_create": false,
         "required_status_checks": [
           {
-            "context": "Gate",
+            "context": "Dart analysis, generated code, unit tests (affected)",
             "integration_id": 15368
           }
         ]
