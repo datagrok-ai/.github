@@ -25,6 +25,10 @@ on:
         description: Bots whose pull requests are reviewed, logins separated by commas without spaces, e.g. datagrokci[bot]
         type: string
         default: ''
+      max_tier:
+        description: The highest risk tier the reviewer may approve, into the default branch with no resolver reasons
+        type: number
+        default: 1
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: {required: true}
 
@@ -56,6 +60,7 @@ jobs:
       - id: check
         env:
           BOTS: ${{ inputs.allowed_bots }}
+          MAX_TIER: ${{ inputs.max_tier }}
         run: |
           set -euo pipefail
           stop() { echo "::notice title=Agent review::#$PR: $1, not reviewed"; exit 0; }
@@ -82,7 +87,7 @@ jobs:
             console.log(JSON.stringify(decide(fs.readFileSync(`${t}/RISK.yaml`, "utf8"), changesOf(files, tree(head), tree(base)),
               {baseIsDefault: pr.base.ref === pr.base.repo.default_branch, complete: files.length === pr.changed_files && !head.truncated && !base.truncated})));' "$T")
           echo "$d"
-          jq -e .agent_merge_allowed <<<"$d" >/dev/null || stop "$(jq -r '"risk tier \(.tier) \(.reasons)"' <<<"$d") needs a person"
+          jq -e --argjson m "$MAX_TIER" '.tier <= $m and .reasons == []' <<<"$d" >/dev/null || stop "$(jq -r '"risk tier \(.tier) \(.reasons)"' <<<"$d") needs a person"
           gh api -H 'Accept: application/vnd.github.diff' "repos/$REPO/compare/$base...$SHA" > pr.diff || stop "GitHub gave no diff"
           [[ $(wc -l < pr.diff) -le 3000 ]] || stop "a diff of $(wc -l < pr.diff) lines is too large, needs a person"
           echo "tier=$(jq .tier <<<"$d")" >> "$GITHUB_OUTPUT"

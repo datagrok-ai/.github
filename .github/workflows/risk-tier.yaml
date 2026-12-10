@@ -59,3 +59,8 @@ jobs:
           if [[ -f risk/pr.js ]]; then node --version && node risk/pr.js; exit; fi
           echo "::warning title=Risk tier::No resolver at $RESOLVER_REF of datagrok-ai/.github: not computed, treated as tier 3"
           echo "### Risk tier not computed: treated as tier 3 (no resolver at \`$RESOLVER_REF\`)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Risk note
+        if: steps.report.outputs.risk_note_missing == 'true'
+        run: |
+          echo "::error title=Risk tier::Tier 3 needs a risk note: what can go wrong and how it was checked, on the **Risk note:** line of the description"
+          exit 1

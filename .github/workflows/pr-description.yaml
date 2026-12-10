@@ -27,6 +27,8 @@ jobs:
           const missing = ['Issue', 'Summary', 'Changelog'].filter((n) => !/\w/.test(field(n)));
           for (const n of ['Risk tier', 'Tests', 'Author']) if (ticks(n).length !== 1) missing.push(`${n} (tick one)`);
           if (ticks('Author').some((l) => /AI agent/i.test(l)) && !/\w/.test(field('Co-authored-by'))) missing.push('Co-authored-by');
+          const media = /!\[[^\]]*\]\([^)]+\)|<(img|video)\b|user-attachments\/|\.(png|jpe?g|gif|webp|mp4|mov|webm)\b/i;
+          if (ticks('Touches').some((l) => /\bUI\b/.test(l)) && !media.test(text)) missing.push('a screenshot or video (UI is ticked)');
           console.log(missing.join(', '));
           JS
           ) || { echo "::warning title=PR description::The check failed; the description was not checked."; exit 0; }
