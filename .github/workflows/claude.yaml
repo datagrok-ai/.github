@@ -11,8 +11,10 @@ permissions: {}
 
 jobs:
   review:
-    # Bot PRs (Dependabot, DatagrokCI) get no secrets or are refused by the action
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.user.type != 'Bot'
+    # Autofix's PRs (DatagrokCI) are reviewed like people's; other bots get no secrets or are refused by the action
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft
+      && (github.event.pull_request.user.type != 'Bot' || github.event.pull_request.user.login == 'datagrokci[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -29,6 +31,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          allowed_bots: datagrokci[bot]
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
