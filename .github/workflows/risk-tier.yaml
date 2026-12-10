@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write # the tier comment
     outputs:
       tier: ${{ steps.report.outputs.tier || '3' }}
       agent_merge_allowed: ${{ steps.report.outputs.agent_merge_allowed || 'false' }}
@@ -59,6 +59,28 @@ jobs:
           if [[ -f risk/pr.js ]]; then node --version && node risk/pr.js; exit; fi
           echo "::warning title=Risk tier::No resolver at $RESOLVER_REF of datagrok-ai/.github: not computed, treated as tier 3"
           echo "### Risk tier not computed: treated as tier 3 (no resolver at \`$RESOLVER_REF\`)" >> "$GITHUB_STEP_SUMMARY"
+      # One comment, updated in place, says what the merge needs; a fork's read-only token cannot post it
+      - name: Comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TIER: ${{ steps.report.outputs.tier || '3' }}
+          REASONS: ${{ steps.report.outputs.decision && join(fromJSON(steps.report.outputs.decision).reasons, '; ') || '' }}
+          URL: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+        run: |
+          case $TIER in
+            0) need='docs, tests, help. The agent reviewer can approve it; it merges once the required checks are green.';;
+            1) need='plugins, non-core packages. One approval from a person or the agent reviewer, then green checks.';;
+            2) need="JS API, grid, viewers, core. Needs a person's approval and green checks; the agent reviewer does not approve it.";;
+            *) need="security, auth, migrations, infra. Needs a person's approval, green checks and a **Risk note:** in the description.";;
+          esac
+          body="<!-- risk-tier -->"$'\n'"**Risk tier $TIER**: $need${REASONS:+ ($REASONS)}"
+          # The first marked comment, also one posted once by hand for pull requests older than this step
+          read -r id old < <(gh api --paginate "$URL" --jq '.[] | select(.body | startswith("<!-- risk-tier -->")) | "\(.id) \(.body | @base64)"' | head -1) || :
+          if [[ -z ${id:-} ]]; then gh api "$URL" -f body="$body" --silent
+          elif [[ $(base64 -d <<< "$old") != "$body" ]]; then
+            gh api -X PATCH "${URL%/issues/*}/issues/comments/$id" -f body="$body" --silent || gh api "$URL" -f body="$body" --silent; fi
       - name: Risk note
         if: steps.report.outputs.risk_note_missing == 'true'
         run: |
