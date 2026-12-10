@@ -11,10 +11,10 @@ permissions: {}
 
 jobs:
   review:
-    # Autofix's PRs (DatagrokCI) are reviewed like people's; other bots get no secrets or are refused by the action
+    # Autofix's PRs are reviewed like people's; DatagrokCI's ci/ branches (codegen, release, lock files) and other bots are not
     if: >-
       github.event_name == 'pull_request' && !github.event.pull_request.draft
-      && (github.event.pull_request.user.type != 'Bot' || github.event.pull_request.user.login == 'datagrokci[bot]')
+      && (github.event.pull_request.user.type != 'Bot' || (github.event.pull_request.user.login == 'datagrokci[bot]' && !startsWith(github.head_ref, 'ci/')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
