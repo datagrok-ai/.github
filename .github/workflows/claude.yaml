@@ -11,8 +11,10 @@ permissions: {}
 
 jobs:
   review:
-    # Bot PRs (Dependabot, DatagrokCI) get no secrets or are refused by the action
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.user.type != 'Bot'
+    # Autofix's PRs are reviewed like people's; DatagrokCI's ci/ branches (codegen, release, lock files) and other bots are not
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft
+      && (github.event.pull_request.user.type != 'Bot' || (github.event.pull_request.user.login == 'datagrokci[bot]' && !startsWith(github.head_ref, 'ci/')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -25,10 +27,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+      - id: review
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          allowed_bots: datagrokci[bot]
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
@@ -40,6 +44,24 @@ jobs:
           claude_args: |
             --model claude-opus-5-5
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments)"
+      # One comment, updated in place, with the outcome for the current commit
+      - if: always() && steps.review.outcome != 'skipped'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.review.outcome }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          URL: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          n=$(gh api --paginate "$PR/comments" --jq ".[] | select(.commit_id == \"$SHA\" and .user.login == \"github-actions[bot]\") | .id" | wc -l)
+          if [[ $OUTCOME != success ]]; then line="did not finish ([run]($RUN)); re-run the check"
+          elif (( n == 0 )); then line="no findings"
+          else line="$n finding(s) on the lines below; resolve each conversation before merging"; fi
+          body="<!-- claude-review -->"$'\n'"**Claude review** of ${SHA:0:7}: $line"
+          id=$(gh api --paginate "$URL" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- claude-review -->"))) | .id' | head -1)
+          if [[ -z $id ]]; then gh api "$URL" -f body="$body" --silent; else gh api -X PATCH "${URL%/issues/*}/issues/comments/$id" -f body="$body" --silent; fi
 
   mention:
     if: |
