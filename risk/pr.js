@@ -34,7 +34,7 @@ async function main() {
     files.push(...items);
     more = items.length === 100;
   }
-  const [riskText, headTree, baseTree] = await Promise.all([gh(`contents/RISK.yaml?ref=${pr.base.sha}`, true), treeAt(pr.head.sha), treeAt(pr.base.sha)]);
+  const [riskText, headTree, baseTree] = await Promise.all([gh(`contents/RISK.yaml?ref=${encodeURIComponent(pr.base.ref)}`, true), treeAt(pr.head.sha), treeAt(pr.base.sha)]);
   const d = decide(riskText, changesOf(files, headTree, baseTree), {
     baseIsDefault: pr.base.ref === pr.base.repo.default_branch,
     complete: files.length === pr.changed_files && headTree !== null && baseTree !== null,
@@ -47,7 +47,7 @@ async function main() {
   // Reasons are fixed words; an error message is cut to one plain line.
   const reasons = d.reasons.map((r) => '`' + r.replace(/[^\w .:"/-]/g, '?').slice(0, 120) + '`').join(', ') || 'none';
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Risk tier ${d.tier}\n\nFor ${pr.head.sha.slice(0, 7)}, ${files.length} files, ` +
-    `RISK.yaml of the base at ${pr.base.sha.slice(0, 7)}. Agent merge: ${d.agent_merge_allowed ? 'allowed' : 'not allowed'}. Reasons: ${reasons}.\n`);
+    `RISK.yaml of ${pr.base.ref}. Agent merge: ${d.agent_merge_allowed ? 'allowed' : 'not allowed'}. Reasons: ${reasons}.\n`);
   console.log(JSON.stringify(d));
 }
 
