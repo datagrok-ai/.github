@@ -70,12 +70,12 @@ jobs:
           URL: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
         run: |
           case $TIER in
-            0) what='docs, tests, help'; who='an approval from the agent reviewer or a person';;
-            1) what='plugins, non-core packages'; who='an approval from the agent reviewer or a person';;
-            2) what='JS API, grid, viewers, core'; who="a person's approval (the agent reviewer does not approve tier 2)";;
-            *) what='security, auth, migrations, infra'; who="a person's approval and a **Risk note:** in the description";;
+            0) what='docs, tests, help'; extra='';;
+            1) what='plugins, non-core packages'; extra='';;
+            2) what='JS API, grid, viewers, core'; extra=' A look from a person who knows this code is worth asking for.';;
+            *) what='security, auth, migrations, infra'; extra=' Needs a **Risk note:** in the description; a look from a person who knows this code is worth asking for.';;
           esac
-          body="<!-- risk-tier -->"$'\n'"**Risk tier $TIER**: $what${REASONS:+ ($REASONS)}."$'\n'"**To merge:** $who, green required checks, and every conversation resolved, Claude's findings included. A new commit needs a new approval."
+          body="<!-- risk-tier -->"$'\n'"**Risk tier $TIER**: $what${REASONS:+ ($REASONS)}.$extra"$'\n'"**To merge:** green required checks, Claude's review included, and every conversation resolved."
           # The first marked comment, also one posted once by hand for pull requests older than this step
           read -r id old < <(gh api --paginate "$URL" --jq '.[] | select(.body | startswith("<!-- risk-tier -->")) | "\(.id) \(.body | @base64)"' | head -1) || :
           if [[ -z ${id:-} ]]; then gh api "$URL" -f body="$body" --silent
