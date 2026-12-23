@@ -73,7 +73,7 @@ jobs:
             0) what='docs, tests, help'; extra='';;
             1) what='plugins, non-core packages'; extra='';;
             2) what='JS API, grid, viewers, core'; extra=' A look from a person who knows this code is worth asking for.';;
-            *) what='security, auth, migrations, infra'; extra=' Needs a **Risk note:** in the description; a look from a person who knows this code is worth asking for.';;
+            *) what='security, auth, migrations, infra'; extra=' Needs a **Risk:** in the description; a look from a person who knows this code is worth asking for.';;
           esac
           body="<!-- risk-tier -->"$'\n'"**Risk tier $TIER**: $what${REASONS:+ ($REASONS)}.$extra"$'\n'"**To merge:** green required checks, Claude's review included, and every conversation resolved."
           # The first marked comment, also one posted once by hand for pull requests older than this step
@@ -84,5 +84,5 @@ jobs:
       - name: Risk note
         if: steps.report.outputs.risk_note_missing == 'true'
         run: |
-          echo "::error title=Risk tier::Tier 3 needs a risk note: what can go wrong and how it was checked, on the **Risk note:** line of the description"
+          echo "::error title=Risk tier::Tier 3 needs a risk note: what can go wrong and how it was checked, on the **Risk:** line of the description"
           exit 1
