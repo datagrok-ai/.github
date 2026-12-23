@@ -31,7 +31,7 @@ reasons, into the default branch.
 
 [risk-tier.yaml](../.github/workflows/risk-tier.yaml) is a reusable workflow; it reads the pull request through the
 API and never checks it out. It puts the tier in the job summary and in the outputs `tier`, `agent_merge_allowed`,
-`head_sha` and `decision` (`{tier, agent_merge_allowed, reasons}`). It fails only for tier 3 with an empty `Risk note:`
+`head_sha` and `decision` (`{tier, agent_merge_allowed, reasons}`). It fails only for tier 3 with an empty `Risk:`
 line in the description; no outputs mean tier 3.
 
 ```yaml
