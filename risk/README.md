@@ -27,23 +27,7 @@ separator, `.` or `..` (`unsafe-path`), or is a symlink or submodule on either s
 missing `RISK.yaml` and an incomplete file list. Merge without a human is allowed only for tiers 0 and 1, with no
 reasons, into the default branch.
 
-## CI
-
-[risk-tier.yaml](../.github/workflows/risk-tier.yaml) is a reusable workflow; it reads the pull request through the
-API and never checks it out. It puts the tier in the job summary and in the outputs `tier`, `agent_merge_allowed`,
-`head_sha` and `decision` (`{tier, agent_merge_allowed, reasons}`). It fails only for tier 3 with an empty `Risk:`
-line in the description; no outputs mean tier 3.
-
-```yaml
-jobs:
-  risk:
-    uses: datagrok-ai/.github/.github/workflows/risk-tier.yaml@main
-    permissions: {contents: read, pull-requests: read}
-```
-
-The resolver always comes from `main`, never from the pull request, so a pull request that changes the resolver in this
-repository is judged by the old one, and before the first one is merged there is none: the check says "not computed,
-treated as tier 3". That is the right answer for such a pull request.
+## Use
 
 Locally: `git ls-files -s -z | node risk/resolve.js RISK.yaml` prints the tier of each path, then the decision.
 `node --test risk/resolve.test.js` runs the tests. In code: `decide(riskText, changes, {baseIsDefault, complete})`.
