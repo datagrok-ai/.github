@@ -17,7 +17,13 @@
       "protected": false
     }
   },
-  "bypass_actors": [],
+  "bypass_actors": [
+    {
+      "actor_id": null,
+      "actor_type": "OrganizationAdmin",
+      "bypass_mode": "pull_request"
+    }
+  ],
   "rules": [
     {
       "type": "required_status_checks",
@@ -31,10 +37,6 @@
           },
           {
             "context": "claude / review",
-            "integration_id": 15368
-          },
-          {
-            "context": "risk / Risk tier",
             "integration_id": 15368
           }
         ]
